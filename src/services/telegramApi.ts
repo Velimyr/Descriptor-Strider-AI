@@ -167,6 +167,17 @@ export const tgApi = {
     pointsVerification?: number | null;
     difficulty?: 'normal' | 'hard';
   }) => call('/admin/upload-case', { method: 'POST', body: JSON.stringify(payload) }),
+  descriptionUploadStatus: (archive: string, fund: string, opys: string) =>
+    call(
+      `/admin/description-upload-status?archive=${encodeURIComponent(archive)}&fund=${encodeURIComponent(fund)}&opys=${encodeURIComponent(opys)}`
+    ) as Promise<{
+      total: number;
+      open: number;
+      done: number;
+      pages: number[];
+      firstCreatedAt: string | null;
+      lastCreatedAt: string | null;
+    }>,
   caseImagesAudit: (archive: string, fund: string, opys: string) =>
     call(
       `/admin/case-images-audit?archive=${encodeURIComponent(archive)}&fund=${encodeURIComponent(fund)}&opys=${encodeURIComponent(opys)}`

@@ -939,6 +939,20 @@ router.post('/admin/upload-verif-case', async (req, res) => {
   }
 });
 
+// Стан опису перед заливкою (захист від повторної заливки тих самих сторінок).
+router.get('/admin/description-upload-status', async (req, res) => {
+  const archive = String(req.query.archive || '').trim();
+  const fund = String(req.query.fund || '').trim();
+  const opys = String(req.query.opys || '').trim();
+  if (!archive || !fund || !opys) return res.status(400).json({ error: 'archive/fund/opys required' });
+  try {
+    const { getDescriptionUploadStatus } = await import('./storage.js');
+    res.json(await getDescriptionUploadStatus(archive, fund, opys));
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Per-опис оверрайди порогу підтверджень і базових балів — спільні для бота й
 // веб-перевірки (одна трійка archive/fund/opys). null = глобальний дефолт.
 router.get('/admin/description-settings', async (req, res) => {

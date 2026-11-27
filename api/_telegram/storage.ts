@@ -1908,6 +1908,63 @@ export async function setCaseEdited(
   if (error) throw error;
 }
 
+// ----- Захист від повторної заливки опису -----
+// Що вже є в описі: кількість справ за статусами, які сторінки зайняті й коли
+// заливали. Адмінка показує це перед заливкою і перепитує (див. uploadAll).
+export interface DescriptionUploadStatus {
+  total: number;
+  open: number;
+  done: number;
+  pages: number[];            // відсортовані унікальні сторінки (з "3,4" — обидві)
+  firstCreatedAt: string | null;
+  lastCreatedAt: string | null;
+}
+
+export async function getDescriptionUploadStatus(
+  archive: string,
+  fund: string,
+  opys: string
+): Promise<DescriptionUploadStatus> {
+  const pageSize = 1000;
+  let from = 0;
+  const rows: Array<{ page: string; status: string; created_at: string }> = [];
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const { data, error } = await db()
+      .from(T.cases)
+      .select('page, status, created_at')
+      .eq('archive', archive)
+      .eq('fund', fund)
+      .eq('opys', opys)
+      .order('created_at', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    const chunk = (data as any[]) || [];
+    rows.push(...chunk);
+    if (chunk.length < pageSize) break;
+    from += pageSize;
+  }
+  const pages = new Set<number>();
+  let open = 0;
+  let done = 0;
+  for (const r of rows) {
+    if (r.status === 'done') done++;
+    else open++;
+    for (const p of String(r.page || '').split(',')) {
+      const n = parseInt(p.trim(), 10);
+      if (Number.isFinite(n)) pages.add(n);
+    }
+  }
+  return {
+    total: rows.length,
+    open,
+    done,
+    pages: [...pages].sort((a, b) => a - b),
+    firstCreatedAt: rows[0]?.created_at ?? null,
+    lastCreatedAt: rows[rows.length - 1]?.created_at ?? null,
+  };
+}
+
 // ----- Перезаливка картинок справ (адмінка «Перевірка картинок опису») -----
 // Справу заливали з білою/чорною картинкою (зламаний рендер PDF в адмінці) —
 // адмін перерізає фрагмент за збереженим bbox і підміняє картинку в тій самій
