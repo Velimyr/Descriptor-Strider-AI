@@ -41,7 +41,7 @@ const ADMIN_ROUTES: Array<[RegExp, AdminScope[]]> = [
   [/^\/questions$/, ['questions', 'process']],
 
   // Підготовка справ
-  [/^\/(upload-case|upload-verif-case|detect-bboxes)$/, ['cases']],
+  [/^\/(upload-case|upload-verif-case|detect-bboxes|description-upload-status)$/, ['cases']],
   [/^\/(case-images-audit|replace-case-image)$/, ['cases']],
   [/^\/case-image\/[^/]+$/, ['cases']],
   [/^\/description-settings$/, ['cases', 'process']],
