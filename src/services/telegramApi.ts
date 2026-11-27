@@ -175,6 +175,7 @@ export const tgApi = {
       open: number;
       done: number;
       pages: number[];
+      groupIds: string[];
       firstCreatedAt: string | null;
       lastCreatedAt: string | null;
     }>,

@@ -1916,6 +1916,7 @@ export interface DescriptionUploadStatus {
   open: number;
   done: number;
   pages: number[];            // відсортовані унікальні сторінки (з "3,4" — обидві)
+  groupIds: string[];         // id зон (bbox.groupId) — щоб упізнати ту саму зону
   firstCreatedAt: string | null;
   lastCreatedAt: string | null;
 }
@@ -1927,12 +1928,12 @@ export async function getDescriptionUploadStatus(
 ): Promise<DescriptionUploadStatus> {
   const pageSize = 1000;
   let from = 0;
-  const rows: Array<{ page: string; status: string; created_at: string }> = [];
+  const rows: Array<{ page: string; bbox: string; status: string; created_at: string }> = [];
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const { data, error } = await db()
       .from(T.cases)
-      .select('page, status, created_at')
+      .select('page, bbox, status, created_at')
       .eq('archive', archive)
       .eq('fund', fund)
       .eq('opys', opys)
@@ -1945,9 +1946,16 @@ export async function getDescriptionUploadStatus(
     from += pageSize;
   }
   const pages = new Set<number>();
+  const groupIds = new Set<string>();
   let open = 0;
   let done = 0;
   for (const r of rows) {
+    try {
+      const gid = JSON.parse(r.bbox || '{}')?.groupId;
+      if (gid) groupIds.add(String(gid));
+    } catch {
+      // Старі/пошкоджені bbox — лишається перевірка за сторінками.
+    }
     if (r.status === 'done') done++;
     else open++;
     for (const p of String(r.page || '').split(',')) {
@@ -1960,6 +1968,7 @@ export async function getDescriptionUploadStatus(
     open,
     done,
     pages: [...pages].sort((a, b) => a - b),
+    groupIds: [...groupIds],
     firstCreatedAt: rows[0]?.created_at ?? null,
     lastCreatedAt: rows[rows.length - 1]?.created_at ?? null,
   };

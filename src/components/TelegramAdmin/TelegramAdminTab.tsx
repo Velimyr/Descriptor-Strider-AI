@@ -17,6 +17,7 @@ import {
   type DupProposal,
   type DupConfidence,
 } from '../../lib/duplicateResolver';
+import { checkUpload, formatPages } from '../../lib/uploadGuard';
 import { analyzeExportRules, normalizeCaseNumber, type SeqRow, type BboxPart } from '../../lib/exportRules';
 import { VerifUploadView } from '../CasesPreparation/VerifUploadView';
 import { BroadcastView } from './BroadcastView';
@@ -856,11 +857,11 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   const [msg, setMsg] = useState('');
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadDone, setUploadDone] = useState<{ count: number } | null>(null);
-  // Описи, для яких адмін уже підтвердив дозаливку в цій вкладці (щоб ретрай
-  // після збою не перепитував щоразу). Перетин сторінок перепитуємо завжди.
-  const confirmedExistingDescRef = useRef<Set<string>>(new Set());
-  // Сторінки, залиті в цій вкладці (за описом) — не вважаємо їх «перетином» при ретраї.
-  const uploadedPagesRef = useRef<Map<string, Set<number>>>(new Map());
+  // Захист від повторної заливки. Дозаливку нових сторінок перепитуємо раз на
+  // опис у вкладці; дублікати — завжди.
+  const confirmedAppendRef = useRef<Set<string>>(new Set());
+  // Зони, які не встигли залитися минулого разу (збій посередині).
+  const uploadRetryRef = useRef<{ descKey: string; groupIds: Set<string> } | null>(null);
   // Перевірка картинок уже залитих справ опису (пошук білих/чорних і перезаливка).
   const [imgAudit, setImgAudit] = useState<{
     items: Array<CaseImageAuditRow & { dash: boolean }>;
@@ -2633,7 +2634,23 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     return safe.toDataURL('image/jpeg', 0.88).split(',')[1];
   };
 
+  // Замок від паралельного запуску: між кліком і заливкою є запит стану опису,
+  // і без замка другий клік запускав другу таку саму чергу (кожна справа двічі).
+  // Саме ref, а не busy: він змінюється миттєво, без очікування перерендеру.
+  const uploadLockRef = useRef(false);
   const uploadAll = async () => {
+    if (uploadLockRef.current) return;
+    uploadLockRef.current = true;
+    setBusy(true);
+    try {
+      await runUpload();
+    } finally {
+      uploadLockRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const runUpload = async () => {
     if (totalBoxes === 0) {
       setMsg('Немає зон для завантаження.');
       return;
@@ -2652,59 +2669,58 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       if (!ok) return;
     }
 
-    // Захист від повторної заливки: чи цей опис уже є в боті і чи сторінки,
-    // які зараз заливаємо, вже мають справи.
+    // Захист від повторної заливки: чи цей опис уже є в боті і чи ці зони /
+    // сторінки вже мають справи (логіка — src/lib/uploadGuard.ts).
+    const descKey = `${archive.trim()}|${fund.trim()}|${opys.trim()}|${pdfName}`;
     {
-      const descKey = `${archive.trim()}|${fund.trim()}|${opys.trim()}`;
       let st: Awaited<ReturnType<typeof tgApi.descriptionUploadStatus>>;
+      setMsg('Перевіряю, чи опис уже завантажено…');
       try {
         st = await tgApi.descriptionUploadStatus(archive.trim(), fund.trim(), opys.trim());
       } catch (e: any) {
         setMsg(`❌ Не вдалося перевірити, чи опис уже завантажено: ${e.message}. Заливку не почато.`);
         return;
       }
-      if (st.total > 0) {
-        const plannedPages = new Set<number>();
-        for (const items of groups.values()) for (const it of items) plannedPages.add(it.page);
-        const ownPages = uploadedPagesRef.current.get(descKey);
-        const overlap = st.pages.filter(p => plannedPages.has(p) && !ownPages?.has(p));
-        const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleString('uk-UA') : '—');
-        const fmtPages = (ps: number[]) => {
-          // 3,4,5,7 → "3–5, 7"
-          const out: string[] = [];
-          for (let i = 0; i < ps.length; i++) {
-            let j = i;
-            while (j + 1 < ps.length && ps[j + 1] === ps[j] + 1) j++;
-            out.push(i === j ? `${ps[i]}` : `${ps[i]}–${ps[j]}`);
-            i = j;
-          }
-          return out.join(', ');
-        };
-        const summary =
-          `Опис ${archive.trim()} ${fund.trim()}-${opys.trim()} уже завантажено в бот:\n` +
-          `• справ: ${st.total} (у роботі: ${st.open}, завершено: ${st.done})\n` +
-          `• сторінки PDF: ${fmtPages(st.pages) || '—'}\n` +
-          `• заливали: ${fmtDate(st.firstCreatedAt)} … ${fmtDate(st.lastCreatedAt)}\n`;
-        if (overlap.length > 0) {
-          const ok = window.confirm(
-            `⚠️ ПОВТОРНА ЗАЛИВКА\n\n${summary}\n` +
-              `Сторінки, які ви зараз заливаєте, ВЖЕ МАЮТЬ СПРАВИ: ${fmtPages(overlap)}.\n` +
-              `Якщо продовжити, ці справи з'являться в боті вдруге (дублікати).\n\n` +
-              `Завантажити повторно попри це?`
-          );
-          if (!ok) {
-            setMsg(`Заливку скасовано: сторінки ${fmtPages(overlap)} уже є в описі. Видаліть їхні зони або виберіть інші сторінки.`);
-            return;
-          }
-          confirmedExistingDescRef.current.add(descKey);
-        } else if (!confirmedExistingDescRef.current.has(descKey)) {
-          const ok = window.confirm(
-            `${summary}\nСторінки, які ви заливаєте, з наявними не перетинаються — це виглядає як дозаливка.\n\n` +
-              `Продовжити?`
-          );
-          if (!ok) return;
-          confirmedExistingDescRef.current.add(descKey);
+      setMsg('');
+      const retry = uploadRetryRef.current;
+      const check = checkUpload({
+        existingTotal: st.total,
+        existingPages: st.pages,
+        existingGroupIds: st.groupIds ?? [],
+        planned: [...groups.entries()].map(([groupId, items]) => ({ groupId, pages: items.map(i => i.page) })),
+        retryGroupIds: retry?.descKey === descKey ? retry.groupIds : null,
+      });
+      const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleString('uk-UA') : '—');
+      const summary =
+        `Опис ${archive.trim()} ${fund.trim()}-${opys.trim()} уже завантажено в бот:\n` +
+        `• справ: ${st.total} (у роботі: ${st.open}, завершено: ${st.done})\n` +
+        `• сторінки PDF: ${formatPages(st.pages) || '—'}\n` +
+        `• заливали: ${fmtDate(st.firstCreatedAt)} … ${fmtDate(st.lastCreatedAt)}\n`;
+      if (check.kind === 'duplicate') {
+        const reasons = [
+          check.sameZones > 0
+            ? `${check.sameZones} із ${groups.size} справ, які ви заливаєте, ВЖЕ Є в боті (ті самі зони).`
+            : '',
+          check.overlapPages.length > 0
+            ? `На цих сторінках ВЖЕ Є СПРАВИ: ${formatPages(check.overlapPages)}.`
+            : '',
+        ].filter(Boolean).join('\n');
+        const ok = window.confirm(
+          `⚠️ ПОВТОРНА ЗАЛИВКА\n\n${summary}\n${reasons}\n` +
+            `Якщо продовжити, у боті можуть з'явитися дублікати.\n\n` +
+            `Завантажити повторно попри це?`
+        );
+        if (!ok) {
+          setMsg(`Заливку скасовано.\n${reasons}\nВидаліть зайві зони або виберіть інші сторінки.`);
+          return;
         }
+      } else if (check.kind === 'append' && !confirmedAppendRef.current.has(descKey)) {
+        const ok = window.confirm(
+          `${summary}\nСторінки, які ви заливаєте, з наявними не перетинаються — це виглядає як дозаливка.\n\n` +
+            `Продовжити?`
+        );
+        if (!ok) return;
+        confirmedAppendRef.current.add(descKey);
       }
     }
 
@@ -2722,7 +2738,6 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     const groupsArr = [...groups.entries()].map(([gid, items]) => ({ gid, items }));
     const total = groupsArr.length;
 
-    setBusy(true);
     setUploadDone(null);
     setMsg('');
     setUploadProgress({ done: 0, total });
@@ -2768,12 +2783,6 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           pointsVerification: descSettings.pointsVerification,
           difficulty: descSettings.difficulty,
         });
-        {
-          const k = `${archive.trim()}|${fund.trim()}|${opys.trim()}`;
-          const set = uploadedPagesRef.current.get(k) ?? new Set<number>();
-          for (const p of allPages) set.add(p);
-          uploadedPagesRef.current.set(k, set);
-        }
         done++;
         setUploadProgress({ done, total });
         // Прибираємо успішно завантажені зони з UI — щоб ретрай не дублював.
@@ -2786,15 +2795,16 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           return next;
         });
       }
+      uploadRetryRef.current = null;
       setSelectedIds(new Set());
       setUploadDone({ count: done });
     } catch (e: any) {
+      uploadRetryRef.current = { descKey, groupIds: new Set(groupsArr.slice(done).map(g => g.gid)) };
       setMsg(
         `❌ ${e.message}\nЗавантажено: ${done}/${total} справ. ` +
           `Незавантажені зони лишилися — натисніть «Завантажити» ще раз, продовжимо з того ж місця.`
       );
     } finally {
-      setBusy(false);
       setTimeout(() => setUploadProgress(null), 800);
     }
   };
