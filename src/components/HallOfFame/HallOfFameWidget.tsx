@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 // «Працівники місяця» — плаваюча кнопка справа знизу + popup-podium з топ-3 минулого місяця.
 // Авто-відкриття 1-7 числа нового місяця (один раз; флаг у localStorage).
 import React, { useEffect, useMemo, useRef, useState } from 'react';

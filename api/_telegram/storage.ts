@@ -38,6 +38,10 @@ export const T = {
   quizAnswers:       `${PREFIX}quiz_answers`,
   quizScores:        `${PREFIX}quiz_scores`,
   admins:            `${PREFIX}admins`,
+  descriptions:      `${PREFIX}descriptions`,
+  aiTexts:           `${PREFIX}ai_texts`,
+  aiCases:           `${PREFIX}ai_cases`,
+  aiChecks:          `${PREFIX}ai_checks`,
 };
 const RPC_INC_DAILY = `${PREFIX}inc_daily`;
 const RPC_DESCRIPTION_PROGRESS = `${PREFIX}description_progress`;
@@ -50,6 +54,7 @@ const RPC_INC_TOTAL_POINTS = `${PREFIX}inc_total_points`;
 const RPC_LEADERBOARD_TOP = `${PREFIX}leaderboard_top`;
 const RPC_USER_RANK = `${PREFIX}user_rank`;
 const RPC_USER_STATUS_COUNTS = `${PREFIX}user_status_counts`;
+const RPC_USER_CASE_COUNT = `${PREFIX}user_case_count`;
 const RPC_FUND_ETA_STATS = `${PREFIX}fund_eta_stats_v2`;
 const RPC_TODAY_ACTIVITY = `${PREFIX}today_activity`;
 const RPC_DAILY_ACTIVITY = `${PREFIX}daily_activity`;
@@ -212,6 +217,8 @@ export interface BotUser {
   // Складні справи: чи надсилати складні описи (деф. false) + лічильник виданих
   // справ від останньої пропозиції складної («кожну 20-ту пропонуємо складну»).
   sendHardCases: boolean;
+  // Картки ШІ-перевірки без таблиці (старі версії Telegram). Немає поля = звичайні.
+  plainCards?: boolean;
   casesSinceHardOffer: number;
 }
 
@@ -273,7 +280,8 @@ export interface BotSession {
   state: 'asking' | 'confirming' | 'editing' | 'previewing' | 'submitting';
   // Денормалізований режим справи цієї сесії — щоб автопродовження collab-локу
   // (у setSession) не вимагало окремого читання bot_cases на кожну відповідь.
-  mode: 'parallel' | 'collaborative';
+  // 'ai_check' — справа ШІ-перевірки: таку сесію створює SQL (ai_next), веде aiCheck.ts.
+  mode: 'parallel' | 'collaborative' | 'ai_check';
 }
 
 // Маперивчасть тут — нижче є мапери row → доменна модель.
@@ -305,6 +313,7 @@ function mapUser(r: any): BotUser {
     caseFilter: (r.case_filter || 'all') as CaseFilter,
     geminiModel: (r.gemini_model || 'flash-lite') as GeminiModelChoice,
     sendHardCases: r.send_hard_cases === true,
+    plainCards: r.plain_cards === true,
     casesSinceHardOffer: Number(r.cases_since_hard_offer || 0),
   };
 }
@@ -411,7 +420,7 @@ function mapSession(r: any): BotSession {
     startedAt: r.started_at || '',
     updatedAt: r.updated_at || '',
     state: (r.state || 'asking') as 'asking' | 'confirming' | 'editing' | 'previewing',
-    mode: (r.mode || 'parallel') as 'parallel' | 'collaborative',
+    mode: (r.mode || 'parallel') as BotSession['mode'],
   };
 }
 
@@ -763,6 +772,7 @@ export async function patchUser(tgId: string, patch: Partial<Omit<BotUser, 'rowI
   if (patch.caseFilter !== undefined) dbPatch.case_filter = patch.caseFilter;
   if (patch.geminiModel !== undefined) dbPatch.gemini_model = patch.geminiModel;
   if (patch.sendHardCases !== undefined) dbPatch.send_hard_cases = patch.sendHardCases;
+  if (patch.plainCards !== undefined) dbPatch.plain_cards = patch.plainCards;
   if (patch.casesSinceHardOffer !== undefined) dbPatch.cases_since_hard_offer = patch.casesSinceHardOffer;
   if (Object.keys(dbPatch).length === 0) return;
   const { error } = await db().from(T.users).update(dbPatch).eq('tg_id', tgId);
@@ -929,8 +939,15 @@ export async function getCaseFileId(caseId: string): Promise<string | null> {
     .eq('case_id', caseId)
     .maybeSingle();
   if (error) throw error;
-  if (!data) return null;
-  return data.tg_file_id || '';
+  if (data) return data.tg_file_id || '';
+  // Справа може бути з режиму «ШІ-перевірка» — вони в окремій таблиці.
+  const { data: ai, error: e2 } = await db()
+    .from(T.aiCases)
+    .select('tg_file_id')
+    .eq('case_id', caseId)
+    .maybeSingle();
+  if (e2) throw e2;
+  return ai ? ai.tg_file_id || '' : null;
 }
 
 export async function getCase(caseId: string): Promise<BotCase | null> {
@@ -1252,6 +1269,7 @@ export async function getMonthlyLeaderboard(
       .select('tg_id, points, display_name')
       .eq('month', month)
       .order('points', { ascending: false })
+      .order('tg_id', { ascending: true }) // за рівних балів порядок сталий і такий самий, як у site_me
       .range(from, from + pageSize - 1);
     if (error) throw error;
     const rows = data || [];
@@ -1334,10 +1352,13 @@ export async function deleteKeywordBlock(id: number, tgId: string): Promise<void
 
 // Ретроскан бази при доданні нового блоку — лише case_id+джерело, вже готовим
 // SQL-індексом (search_text gin_trgm). Ніякого select * по кейсах.
+// Звідки справа: бот (старі режими), веб-перевірка або ШІ-перевірка.
+export type KeywordSource = 'collab' | 'verif' | 'ai';
+
 export async function keywordBackfillScan(
   variants: string[],
   limit = 300
-): Promise<Array<{ caseId: string; source: 'collab' | 'verif' }>> {
+): Promise<Array<{ caseId: string; source: KeywordSource }>> {
   const { data, error } = await db().rpc(RPC_KEYWORD_BACKFILL_SCAN, {
     p_variants: variants,
     p_limit: limit,
@@ -1366,7 +1387,7 @@ export async function keywordVariantStatus(
 export async function insertKeywordMatch(
   caseId: string,
   tgId: string,
-  source: 'collab' | 'verif',
+  source: KeywordSource,
   delivered: boolean
 ): Promise<boolean> {
   const { error } = await db()
@@ -1385,7 +1406,7 @@ export async function insertKeywordMatch(
 
 export interface PendingKeywordMatch {
   caseId: string;
-  source: 'collab' | 'verif';
+  source: KeywordSource;
 }
 
 // Незадоставлені збіги юзера (чекають на catch-up). Індекс (tg_id) where delivered=false
@@ -1919,6 +1940,11 @@ export interface DescriptionUploadStatus {
   groupIds: string[];         // id зон (bbox.groupId) — щоб упізнати ту саму зону
   firstCreatedAt: string | null;
   lastCreatedAt: string | null;
+  // Опис уже розпізнали, вивантажили й видалили з бази (null — ні).
+  purged: { at: string; cases: number } | null;
+  // Режим і кількість перевірок наявного опису; null — справ у базі ще немає.
+  mode: string | null;
+  neededChecks: number | null;
 }
 
 export async function getDescriptionUploadStatus(
@@ -1926,18 +1952,26 @@ export async function getDescriptionUploadStatus(
   fund: string,
   opys: string
 ): Promise<DescriptionUploadStatus> {
+  const { data: reg, error: regErr } = await db()
+    .from(T.descriptions)
+    .select('id, mode, needed_checks, purged_at, archived_total')
+    .eq('archive', archive)
+    .eq('fund', fund)
+    .eq('opys', opys)
+    .maybeSingle();
+  if (regErr) throw regErr;
+  const isAi = reg?.mode === 'ai_check';
   const pageSize = 1000;
   let from = 0;
-  const rows: Array<{ page: string; bbox: string; status: string; created_at: string }> = [];
+  const rows: Array<{ page: string; bbox: string; status: string; created_at: string; mode?: string }> = [];
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    const { data, error } = await db()
-      .from(T.cases)
-      .select('page, bbox, status, created_at')
-      .eq('archive', archive)
-      .eq('fund', fund)
-      .eq('opys', opys)
+    const base = isAi
+      ? db().from(T.aiCases).select('page, bbox, status, created_at').eq('description_id', reg!.id)
+      : db().from(T.cases).select('page, bbox, status, created_at, mode').eq('archive', archive).eq('fund', fund).eq('opys', opys);
+    const { data, error } = await base
       .order('created_at', { ascending: true })
+      .order('case_id', { ascending: true })
       .range(from, from + pageSize - 1);
     if (error) throw error;
     const chunk = (data as any[]) || [];
@@ -1971,6 +2005,9 @@ export async function getDescriptionUploadStatus(
     groupIds: [...groupIds],
     firstCreatedAt: rows[0]?.created_at ?? null,
     lastCreatedAt: rows[rows.length - 1]?.created_at ?? null,
+    purged: reg?.purged_at ? { at: reg.purged_at, cases: Number(reg.archived_total || 0) } : null,
+    mode: rows.length === 0 ? null : isAi ? 'ai_check' : rows[0].mode || 'parallel',
+    neededChecks: isAi && rows.length > 0 ? Number(reg!.needed_checks) : null,
   };
 }
 
@@ -1999,7 +2036,7 @@ export async function listCasesForImageAudit(archive: string, fund: string, opys
     .order('created_at', { ascending: true });
   if (error) throw error;
   const cases = (data as any[]) || [];
-  if (cases.length === 0) return [];
+  if (cases.length === 0) return listAiCasesForImageAudit(archive, fund, opys);
 
   const ids = cases.map(c => c.case_id);
   const parts: any[] = [];
@@ -2045,6 +2082,37 @@ export async function listCasesForImageAudit(archive: string, fund: string, opys
   }));
 }
 
+// Те саме для режиму «ШІ-перевірка». Скидати тут нічого: відповідей-прочерків на
+// порожню картинку він не має (є кнопка «Це не справа»), лише підміняємо зображення.
+async function listAiCasesForImageAudit(archive: string, fund: string, opys: string): Promise<CaseImageAuditRow[]> {
+  const out: CaseImageAuditRow[] = [];
+  const size = 1000;
+  for (let from = 0; ; from += size) {
+    const { data, error } = await db()
+      .from(T.aiCases)
+      .select(`case_id, page, bbox, source_pdf, status, d:${T.descriptions}!inner(archive, fund, opys)`)
+      .eq('d.archive', archive)
+      .eq('d.fund', fund)
+      .eq('d.opys', opys)
+      .order('ord', { ascending: true })
+      .order('case_id', { ascending: true })
+      .range(from, from + size - 1);
+    if (error) throw error;
+    for (const c of (data as any[]) || []) {
+      out.push({
+        caseId: c.case_id,
+        page: c.page || '',
+        bbox: c.bbox || '',
+        sourcePdf: c.source_pdf || '',
+        status: c.status || '',
+        currentAnswers: [],
+        participants: [],
+      });
+    }
+    if ((data || []).length < size) return out;
+  }
+}
+
 // «Прочерки» — усі поля порожні або тире. Так відповідають на білу картинку.
 const DASH_VALUES = new Set(['', '-', '—', '–', '―']);
 export function isDashOnlyAnswers(answers: string[]): boolean {
@@ -2065,7 +2133,16 @@ export async function replaceCaseImage(
   resetDashAnswers: boolean
 ): Promise<{ reset: boolean; removedEvents: number }> {
   const cse = await getCase(caseId);
-  if (!cse) throw new Error('Справу не знайдено');
+  if (!cse) {
+    const { data, error } = await db()
+      .from(T.aiCases)
+      .update({ tg_file_id: tg.fileId, tg_chat_id: tg.chatId, tg_message_id: tg.messageId })
+      .eq('case_id', caseId)
+      .select('case_id');
+    if (error) throw error;
+    if (!data?.length) throw new Error('Справу не знайдено');
+    return { reset: false, removedEvents: 0 };
+  }
   const reset = resetDashAnswers && isDashOnlyAnswers(cse.currentAnswers || []);
 
   forgetLock(caseId);
@@ -2532,16 +2609,12 @@ export async function grantBadges(tgId: string, badgeIds: string[]): Promise<voi
   if (error) throw error;
 }
 
-// Скільки справ користувач опрацював за весь час: parallel-сабміти + collab-події.
-// Різні режими не перетинаються по одній справі, тож сума без дедуплікації прийнятна.
+// Скільки справ користувач опрацював за весь час — усі режими, з видаленими описами
+// включно (їхні лічильники лежать у *_description_users).
 export async function countUserCases(tgId: string): Promise<number> {
-  const [subs, confs] = await Promise.all([
-    db().from(T.submissions).select('id', { count: 'exact', head: true }).eq('tg_id', tgId),
-    db().from(T.caseConfirmations).select('case_id', { count: 'exact', head: true }).eq('tg_id', tgId),
-  ]);
-  if (subs.error) throw subs.error;
-  if (confs.error) throw confs.error;
-  return (subs.count || 0) + (confs.count || 0);
+  const { data, error } = await db().rpc(RPC_USER_CASE_COUNT, { p_tg_id: tgId });
+  if (error) throw error;
+  return Number(data || 0);
 }
 
 // Веб-перевірка: к-сть перевірених справ цим юзером (для бейджів verifications_total).
@@ -2847,6 +2920,24 @@ export async function getYesterdayCaseLeaders(
     }
   } catch (e: any) {
     console.warn('getYesterdayCaseLeaders: verif_confirmations skipped:', e?.message || e);
+  }
+  // 4) ШІ-перевірка (без пропусків). Так само терпимо до ще не накатаної схеми.
+  try {
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await db()
+        .from(T.aiChecks)
+        .select('tg_id, case_id')
+        .neq('kind', 'skip')
+        .gte('at', startUtc)
+        .lt('at', endUtc)
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      const rows = data || [];
+      for (const r of rows) add(String((r as any).tg_id || ''), String((r as any).case_id || ''));
+      if (rows.length < pageSize) break;
+    }
+  } catch (e: any) {
+    console.warn('getYesterdayCaseLeaders: ai_checks skipped:', e?.message || e);
   }
 
   const ranked = [...pairs.entries()]

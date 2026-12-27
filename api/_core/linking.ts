@@ -7,10 +7,7 @@
 //      → mergeWebIntoTg(webTgId, telegramTgId)
 //   4. Widget polls /link/status?code=... до 'completed'.
 //
-// Мерж зараз обмежений: тільки totalPoints + видалення web-юзера. Submissions,
-// skipped, confirmations лишаються з оригінальним web-tg_id (історія).
-// Edge-кейс: TG-юзер може отримати справу, яку web-юзер уже опрацьовував.
-// Прийнятно на MVP.
+// Мерж переносить усе: бали, відповіді, пропуски (SQL merge_users у кінці schema.sql).
 import { randomBytes } from 'node:crypto';
 import { BotUser, db, getUser, T } from '../_telegram/storage.js';
 

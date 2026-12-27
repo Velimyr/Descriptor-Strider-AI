@@ -108,6 +108,12 @@ async function maybeMergeAnonSession(req: express.Request, telegramTgId: string)
   }
 }
 
+// @deprecated Старий вхід (нік, Login Widget, код без звірки) закрито: на сайт входять
+// лише через бота (/api/site/auth/*). Видані раніше сесії доживають свій строк.
+router.use(['/register', '/auth/telegram', '/login'], (_req, res) => {
+  res.status(410).json({ error: 'login_moved', message: 'Вхід змінився. Оновіть сторінку.' });
+});
+
 // Публічна конфігурація для фронту: username бота (для Login Widget) і чи увімкнено dev-вхід.
 router.get('/config', (_req, res) => {
   res.json({
@@ -358,6 +364,12 @@ router.post('/me/rename', requireSession, async (req, res) => {
 });
 
 // ---------- ПЕРЕВІРКА ----------
+// Справи старої перевірки переносить у ШІ-перевірку SQL-функція verif_to_ai(), тож
+// відповіді сюди більше не приймаємо: інакше ту саму справу правили б у двох місцях.
+router.use(['/next', '/case/:id/submit', '/case/:id/skip', '/case/:id/release'], (_req, res) => {
+  res.status(410).json({ error: 'retired', message: 'Перевірка переїхала. Оновіть сторінку.' });
+});
+
 router.get('/next', requireSession, async (req, res) => {
   try {
     const next = await getNextForVerifier(req.sessionUser!.tgId);

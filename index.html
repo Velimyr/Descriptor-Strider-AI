@@ -1,9 +1,27 @@
 <!doctype html>
-<html lang="en">
+<html lang="uk">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Блукач Описами - AI Архівний Помічник</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Блукач Описами</title>
+    <meta name="description" content="Перевіряйте тексти архівних описів, які прочитав ШІ, і отримуйте бали." />
+    <meta name="theme-color" content="#ffe9d4" />
+    <link rel="icon" href="/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700;800&family=Onest:wght@400;500;600&display=swap" />
+    <script>
+      // Тему ставимо до першого кадру, щоб уночі не блимнуло білим. Далі нею керує src/site/theme.tsx.
+      (function () {
+        var c = '';
+        try { c = localStorage.getItem('site_theme') || ''; } catch (e) {}
+        if (c !== 'light' && c !== 'dark') c = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = c;
+        if (!/^#(telegram-admin|cases-prep|recognition)$/.test(location.hash)) {
+          document.write('<style>:root{background:#fff}:root[data-theme=dark]{background:#14122f}</style>');
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

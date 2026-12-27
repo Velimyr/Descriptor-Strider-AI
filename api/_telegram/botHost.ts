@@ -4,6 +4,7 @@
 //     вебхука нема → сервер забирає апдейти через getUpdates;
 //   • крони — прапорець у bot_meta. Обидва планувальники (GitHub Actions → Vercel і
 //     сервер) працюють завжди, а виконує крон лише той бік, на який указує прапорець.
+import { telegramBotConfig } from '../../src/telegram-bot/config.js';
 import { getMetaNoCache, setMeta } from './storage.js';
 
 export type BotHost = 'vercel' | 'server';
@@ -60,11 +61,23 @@ export async function writeServerHeartbeat(hb: ServerHeartbeat): Promise<void> {
 //   • preview (dev = гілка develop того ж проєкту) → адреса гілки: стабільна й завжди
 //     веде на її останній деплой. Продовий домен тут не годиться — dev-бот пішов би в прод.
 // null — не на Vercel (локальний dev): тоді адреса з браузера.
-export function webhookUrlForThisDeployment(): string | null {
+function vercelOrigin(): string | null {
   const env = process.env.VERCEL_ENV;
   const host =
     env === 'production' ? process.env.VERCEL_PROJECT_PRODUCTION_URL
     : env === 'preview' ? process.env.VERCEL_BRANCH_URL
     : undefined;
-  return host ? `https://${host}/api/telegram/webhook` : null;
+  return host ? `https://${host}` : null;
+}
+
+export function webhookUrlForThisDeployment(): string | null {
+  const origin = vercelOrigin();
+  return origin ? `${origin}/api/telegram/webhook` : null;
+}
+
+// Адреса сайту для кнопок бота. Сервер (VM) працює лише з продом, тож там — адреса
+// з конфігу. null — локальний запуск: Telegram приймає в кнопках тільки https.
+export function siteUrl(): string | null {
+  if (process.env.SITE_URL) return process.env.SITE_URL.replace(/\/+$/, '');
+  return vercelOrigin() ?? (thisHost() === 'server' ? telegramBotConfig.site.url : null);
 }

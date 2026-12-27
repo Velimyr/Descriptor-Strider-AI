@@ -32,6 +32,7 @@ import {
   listPendingKeywordMatches,
   markKeywordMatchDelivered,
   KeywordBlock,
+  KeywordSource,
 } from './storage.js';
 import { sendMessage, sendPhotoByFileId } from './tg-api.js';
 // Лише типи (erased при компіляції) — значення (buildSummary/sendCasePhotoWithOpys)
@@ -156,7 +157,22 @@ interface CaseRenderInfo extends CasePhotoInfo {
   opys: string;
 }
 
-async function getCaseRenderInfo(caseId: string, source: 'collab' | 'verif'): Promise<CaseRenderInfo | null> {
+async function getCaseRenderInfo(caseId: string, source: KeywordSource): Promise<CaseRenderInfo | null> {
+  if (source === 'ai') {
+    const { getAiCaseInfo } = await import('../_core/aiDescriptions.js');
+    const c = await getAiCaseInfo(caseId);
+    if (!c) return null;
+    return {
+      tgFileId: c.tg_file_id,
+      sourcePdf: c.source_pdf,
+      page: c.page,
+      questions: c.questions,
+      answers: c.answers,
+      archive: c.archive,
+      fund: c.fund,
+      opys: c.opys,
+    };
+  }
   if (source === 'collab') {
     const cse = await getCase(caseId);
     if (!cse) return null;
@@ -230,7 +246,7 @@ async function notifyUser(tgId: string, info: CaseRenderInfo): Promise<void> {
 // ---------- матчинг у реальному часі (гачок при закритті справи) ----------
 export interface EvaluateKeywordMatchesInput {
   caseId: string;
-  source: 'collab' | 'verif';
+  source: KeywordSource;
   questions: QuestionLike[];
   answers: string[];
 }
@@ -240,9 +256,10 @@ export async function evaluateKeywordMatches(input: EvaluateKeywordMatchesInput)
   const searchText = buildSearchText(questions, answers);
 
   // Пишемо search_text ОДИН РАЗ, незалежно від наявності збігів — потрібен ретроскану.
+  // Для ШІ-справ не пишемо: ретроскан збирає їхній текст сам (економимо місце в базі).
   if (source === 'collab') {
     await setCaseSearchText(caseId, searchText);
-  } else {
+  } else if (source === 'verif') {
     const { setVerifCaseSearchText } = await import('../_core/verifCases.js');
     await setVerifCaseSearchText(caseId, searchText);
   }

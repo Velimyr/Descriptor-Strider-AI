@@ -62,10 +62,13 @@ export async function detectViaGemini(
   const data = await res.json();
   const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
 
-  const parsed = parseAnyBboxFormat(raw);
-  const aligned = ALIGN_HORIZONTALLY ? alignWidth(parsed) : parsed;
-  const boxes = aligned.map(b => padBox(b, PADDING_X, PADDING_Y));
-  return { boxes, raw, model };
+  return { boxes: tidyBoxes(parseAnyBboxFormat(raw)), raw, model };
+}
+
+// Однакова ширина в межах колонки й невеликі поля навколо. Решта полів зони лишається.
+export function tidyBoxes<T extends BBox>(boxes: T[]): T[] {
+  const aligned = ALIGN_HORIZONTALLY ? alignWidth(boxes) : boxes;
+  return aligned.map(b => ({ ...b, ...padBox(b, PADDING_X, PADDING_Y) }));
 }
 
 // =============== Парсинг різних форматів відповіді ===============
@@ -141,7 +144,7 @@ function normalizeOne(item: any): BBox | null {
   return null;
 }
 
-function alignWidth(boxes: BBox[]): BBox[] {
+function alignWidth<T extends BBox>(boxes: T[]): T[] {
   if (boxes.length < 2) return boxes;
   // Кластеризуємо за x-центром: якщо це розворот (2 сторінки) — отримаємо
   // дві групи, які треба вирівнювати незалежно. Простий поділ за найбільшим
@@ -167,7 +170,7 @@ function alignWidth(boxes: BBox[]): BBox[] {
   return alignWidthCluster(boxes);
 }
 
-function alignWidthCluster(boxes: BBox[]): BBox[] {
+function alignWidthCluster<T extends BBox>(boxes: T[]): T[] {
   if (boxes.length < 2) return boxes;
   const lefts = boxes.map(b => b.x).sort((a, b) => a - b);
   const rights = boxes.map(b => b.x + b.w).sort((a, b) => a - b);
@@ -178,7 +181,7 @@ function alignWidthCluster(boxes: BBox[]): BBox[] {
   const finalLeft = Math.min(medianLeft, left);
   const finalRight = Math.max(medianRight, right);
   const w = clamp01(finalRight - finalLeft);
-  return boxes.map(b => ({ x: clamp01(finalLeft), y: b.y, w, h: b.h }));
+  return boxes.map(b => ({ ...b, x: clamp01(finalLeft), w }));
 }
 
 function padBox(b: BBox, padX: number, padY: number): BBox {

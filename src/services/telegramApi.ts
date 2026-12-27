@@ -81,6 +81,99 @@ export interface CaseImageAuditRow {
   participants: Array<{ tgId: string; displayName: string; kind: string; points: number | null; pointsStatus: string | null }>;
 }
 
+export type DescriptionMode = 'ai_check' | 'parallel' | 'collaborative';
+export interface DescKey { archive: string; fund: string; opys: string }
+
+export interface AiCaseRow {
+  id: string;
+  source: string;
+  page: string;
+  parts: number[][];        // [сторінка, x, y, w, h]
+  textId: number | null;
+  link: '' | 'box' | 'weak' | 'order' | 'manual';
+  isCase: boolean;
+  done: boolean;
+  started: boolean;         // хтось уже перевіряв — зв'язок не змінити
+}
+
+export interface AiDescription extends DescKey {
+  id: number;
+  enabled: boolean;
+  neededChecks: number;
+  questions: Array<{ label: string; role: string }>;
+  scoredFields: number[];
+  cases: AiCaseRow[];
+}
+
+export interface AiTextPayload {
+  source: string;
+  page: number | null;
+  box: [number, number, number, number] | null;   // [x, y, w, h], частки 0..1
+  ord: number;
+  answers: string[];
+}
+export interface AiTextRow extends AiTextPayload { id: number }
+
+export interface VillainReward { from: number; to: number | null; bonus_id: number }
+export interface VillainDraft {
+  id: number | null;
+  name: string;
+  description: string;
+  photo: string;
+  max_hp: number;
+  rewards: VillainReward[];
+}
+export interface VillainRow extends VillainDraft {
+  id: number;
+  photo_url: string;
+  hp: number;
+  status: 'queued' | 'active' | 'defeated';
+  started_at: string | null;
+  defeated_at: string | null;
+  fighters: number;
+  hits: number;
+  top: Array<{ name: string; damage: number }>;
+}
+export interface BonusDraft {
+  id: number | null;
+  kind: string;
+  name: string;
+  description: string;
+  power: number | null;
+  charges: number | null;
+  hours: number | null;
+  enabled: boolean;
+}
+export interface BonusRow extends BonusDraft { id: number; in_rewards: boolean; issued: number }
+export interface VillainAdmin {
+  villains: VillainRow[];
+  bonuses: BonusRow[];
+  done_cases: number;
+  damage: number;
+  charging: number;
+}
+
+export interface DescriptionRegistryRow {
+  id: number | null;
+  enabled: boolean;
+  neededChecks: number;
+  texts: number;
+  linked: number;
+  doubtful: number;
+  notCases: number;
+  archive: string;
+  fund: string;
+  opys: string;
+  mode: string;
+  totalCases: number;
+  liveCases: number;
+  openCases: number;
+  pendingPoints: number;
+  createdAt: string;
+  exportedAt: string | null;
+  purgedAt: string | null;
+}
+
 export interface AdminRow {
   id: string;
   login: string;
@@ -161,7 +254,9 @@ export const tgApi = {
     archive: string;
     fund: string;
     opys: string;
-    mode?: 'parallel' | 'collaborative';
+    mode?: DescriptionMode;
+    ord?: number;           // порядок справи в описі (лише ШІ-перевірка)
+    aiText?: { answers: string[]; page: number | null; box: number[] | null; link: 'manual' | 'weak' };   // текст ШІ разом зі справою
     targetSubmissions?: number | null;
     pointsRecognition?: number | null;
     pointsVerification?: number | null;
@@ -178,6 +273,9 @@ export const tgApi = {
       groupIds: string[];
       firstCreatedAt: string | null;
       lastCreatedAt: string | null;
+      purged: { at: string; cases: number } | null;
+      mode: DescriptionMode | null;
+      neededChecks: number | null;
     }>,
   caseImagesAudit: (archive: string, fund: string, opys: string) =>
     call(
@@ -232,6 +330,71 @@ export const tgApi = {
     pointsVerification: number | null;
     difficulty?: 'normal' | 'hard';
   }) => call('/admin/description-settings', { method: 'POST', body: JSON.stringify(payload) }),
+  // ----- Архівні поганці й бонуси -----
+  villains: () => call('/admin/villains') as Promise<VillainAdmin>,
+  saveVillain: (v: VillainDraft) =>
+    call('/admin/villains', { method: 'POST', body: JSON.stringify(v) }) as Promise<{ id: number }>,
+  uploadVillainPhoto: (imageBase64: string) =>
+    call('/admin/villain-photo', { method: 'POST', body: JSON.stringify({ imageBase64 }) }) as Promise<{
+      photo: string;
+      photo_url: string;
+    }>,
+  startVillain: (id: number) => call('/admin/villain-start', { method: 'POST', body: JSON.stringify({ id }) }),
+  orderVillains: (ids: number[]) => call('/admin/villain-order', { method: 'POST', body: JSON.stringify({ ids }) }),
+  deleteVillain: (id: number) => call('/admin/villain-delete', { method: 'POST', body: JSON.stringify({ id }) }),
+  saveBonus: (b: BonusDraft) => call('/admin/bonus', { method: 'POST', body: JSON.stringify(b) }),
+  deleteBonus: (id: number) => call('/admin/bonus-delete', { method: 'POST', body: JSON.stringify({ id }) }),
+  // ----- ШІ-перевірка -----
+  prepareDescription: (d: DescKey, mode: DescriptionMode, neededChecks: number | null) =>
+    call('/admin/description-prepare', {
+      method: 'POST',
+      body: JSON.stringify({ ...d, mode, neededChecks }),
+    }) as Promise<{ id: number; enabled: boolean; questions: Array<{ label: string; role: string }>; spare_texts: number }>,
+  toggleDescription: (d: DescKey, on: boolean) =>
+    call('/admin/description-toggle', { method: 'POST', body: JSON.stringify({ ...d, on }) }),
+  aiDescription: (id: number) => call(`/admin/ai-description/${id}`) as Promise<AiDescription>,
+  aiTexts: async (id: number): Promise<AiTextRow[]> => {
+    const out: AiTextRow[] = [];
+    for (let after: number | null = 0; after !== null; ) {
+      const r: { texts: AiTextRow[]; next: number | null } = await call(`/admin/ai-texts/${id}?after=${after}`);
+      out.push(...r.texts);
+      after = r.next;
+    }
+    return out;
+  },
+  addAiTexts: (id: number, texts: AiTextPayload[]) =>
+    call(`/admin/ai-texts/${id}`, { method: 'POST', body: JSON.stringify({ texts }) }),
+  clearAiTexts: (id: number) => call('/admin/ai-texts-clear', { method: 'POST', body: JSON.stringify({ id }) }),
+  // c — справа, t — текст (null = без тексту), k — як знайшли.
+  saveAiLinks: (id: number, pairs: Array<{ c: string; t: number | null; k: string }>, reset = false) =>
+    call('/admin/ai-links', { method: 'POST', body: JSON.stringify({ id, pairs, reset }) }) as Promise<{ saved: number }>,
+  saveAiSettings: (
+    id: number,
+    s: { neededChecks?: number; questions?: Array<{ label: string; role: string }>; scoredFields?: number[] }
+  ) => call('/admin/ai-settings', { method: 'POST', body: JSON.stringify({ id, ...s }) }),
+
+  descriptionRegistry: () =>
+    call('/admin/description-registry') as Promise<{ descriptions: DescriptionRegistryRow[] }>,
+  markDescriptionExported: (archive: string, fund: string, opys: string) =>
+    call('/admin/description-exported', { method: 'POST', body: JSON.stringify({ archive, fund, opys }) }),
+  descriptionBackupPage: (archive: string, fund: string, opys: string, after: string) =>
+    call(
+      `/admin/description-backup?archive=${encodeURIComponent(archive)}&fund=${encodeURIComponent(fund)}` +
+        `&opys=${encodeURIComponent(opys)}&after=${encodeURIComponent(after)}`
+    ) as Promise<{
+      cases: any[];
+      confirmations: any[];
+      submissions: any[];
+      ai?: { cases: any[] };
+      next: string | null;
+    }>,
+  // Видаляє одну порцію справ; викликати, доки remaining > 0.
+  purgeDescription: (archive: string, fund: string, opys: string) =>
+    call('/admin/description-purge', { method: 'POST', body: JSON.stringify({ archive, fund, opys }) }) as Promise<{
+      deleted: number;
+      remaining: number;
+      credited: number;
+    }>,
   verifDescriptions: () =>
     call('/admin/verif-descriptions') as Promise<{
       descriptions: Array<{ key: string; name: string; donePct: number; doneCases: number; totalCases: number }>;
@@ -262,6 +425,7 @@ export const tgApi = {
         doneCases: number;
         donePct: number;
         source: 'telegram' | 'web';
+        purged?: boolean;
       }>;
     }>,
   monthly: (month?: string) =>

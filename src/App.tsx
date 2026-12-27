@@ -42,12 +42,10 @@ import {
 } from './lib/tableColumns';
 import { GeminiService } from './services/geminiService';
 import { pdfStorage } from './services/pdfStorage';
-import { MusicPanel } from './components/MusicPanel';
 import { config } from './config';
 import { TelegramAdminTab } from './components/TelegramAdmin/TelegramAdminTab';
 import { CasesPreparationPage } from './components/CasesPreparation/CasesPreparationPage';
-import { VerificationTab } from './components/Verification/VerificationTab';
-import { HallOfFameWidget } from './components/HallOfFame/HallOfFameWidget';
+import './index.css';
 
 // PDF.js worker setup
 import * as pdfjs from 'pdfjs-dist';
@@ -268,10 +266,6 @@ export default function App() {
   const [showLogs, setShowLogs] = useState(false);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'recognition' | 'verification'>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('main_active_tab') : null;
-    return saved === 'verification' ? 'verification' : 'recognition';
-  });
   const [showRecognitionSettings, setShowRecognitionSettings] = useState(false);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [activeStatusTab, setActiveStatusTab] = useState<number>(0);
@@ -290,25 +284,17 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
   const closeTelegramAdmin = () => {
-    if (typeof window !== 'undefined' && window.location.hash === '#telegram-admin') {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
-    setShowTelegramAdmin(false);
+    // Повертаємо на сайт. Адреса без «#» — це повне перезавантаження.
+    window.location.replace(window.location.pathname + window.location.search);
   };
   const closeCasesPrep = () => {
-    if (typeof window !== 'undefined' && window.location.hash === '#cases-prep') {
-      history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
-    setShowCasesPrep(false);
+    // Повертаємо на сайт. Адреса без «#» — це повне перезавантаження.
+    window.location.replace(window.location.pathname + window.location.search);
   };
 
   useEffect(() => {
     console.log(`App mounted. Current geminiModel: ${geminiModel}`);
   }, []);
-
-  useEffect(() => {
-    localStorage.setItem('main_active_tab', activeTab);
-  }, [activeTab]);
 
   const addLog = (message: string, level: LogEntry['level'] = 'info') => {
     const newLog: LogEntry = {
@@ -1369,26 +1355,9 @@ export default function App() {
       )}
       {showCasesPrep && <CasesPreparationPage onClose={closeCasesPrep} />}
 
-      {/* Плаваюча кнопка «Працівники місяця» — видна на всіх вкладках. */}
-      <HallOfFameWidget />
-
       {/* Top-level tabs */}
       <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 h-12 shrink-0">
-        <div className="flex gap-1">
-          {([['recognition', 'Розпізнавання'], ['verification', 'Перевірка']] as const).map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setActiveTab(key)}
-              className={cn(
-                'px-4 py-1.5 rounded-lg text-sm font-bold transition-colors',
-                activeTab === key ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:bg-slate-50'
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {activeTab === 'recognition' && (
+        <a href="/" className="px-4 py-1.5 rounded-lg text-sm font-bold text-slate-500 hover:bg-slate-50">← На сайт</a>
           <button
             onClick={() => setShowRecognitionSettings(s => !s)}
             className={cn(
@@ -1401,7 +1370,6 @@ export default function App() {
             <SettingsIcon size={16} />
             Налаштування
           </button>
-        )}
       </div>
 
       <div className="flex flex-1 min-h-0">
@@ -1432,7 +1400,7 @@ export default function App() {
           {projects.map(p => (
             <div 
               key={p.id}
-              onClick={() => { setActiveProjectId(p.id); setActiveTab('recognition'); }}
+              onClick={() => { setActiveProjectId(p.id); }}
               className={cn(
                 "group flex items-center justify-between p-3 rounded-lg cursor-pointer transition-colors",
                 activeProjectId === p.id ? "bg-indigo-50 text-indigo-700" : "hover:bg-slate-50 text-slate-600"
@@ -1469,7 +1437,6 @@ export default function App() {
             </button>
           </div>
 
-          <MusicPanel isProcessing={isProcessing || isIndexing} />
 
           <button
             onClick={async () => {
@@ -1489,9 +1456,6 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 overflow-y-auto bg-slate-50/50">
-        {activeTab === 'verification' ? (
-          <VerificationTab />
-        ) : (
         <>
         <AnimatePresence initial={false}>
           {showRecognitionSettings && (
@@ -2244,7 +2208,6 @@ export default function App() {
           )}
         </AnimatePresence>
         </>
-        )}
 
         {selectedImage && (
           <div

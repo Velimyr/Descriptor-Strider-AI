@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Check, SkipForward, Pencil, Rows, Columns, RotateCcw, Award, ExternalLink } from 'lucide-react';
 import * as verifApi from '../../services/verifApi';

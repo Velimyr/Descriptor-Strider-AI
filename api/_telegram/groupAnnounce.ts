@@ -156,11 +156,13 @@ export async function announceMorningTop(opts?: { skipClaim?: boolean }): Promis
 }
 
 // === 21:00 — підсумок Описового пазла ===
+// @deprecated Без legacyGamification не надсилається.
 export async function announceEveningPuzzle(opts?: { skipClaim?: boolean }): Promise<{
   sent: boolean;
   reason?: string;
   broadcast?: BroadcastResult[];
 }> {
+  if (!cfg.legacyGamification) return { sent: false, reason: 'retired' };
   const today = kyivDateString();
   const claimBaseKey = `announce:evening:${today}`;
   // Short-circuit: усі групи вже отримали — не лізем у БД за пазлом/переможцями.
@@ -214,13 +216,23 @@ export async function announceEveningPuzzle(opts?: { skipClaim?: boolean }): Pro
 export async function maybeAnnounceDescriptionDone(
   archive: string,
   fund: string,
-  opys: string
+  opys: string,
+  // ШІ-перевірка: база вже сказала, що опис закрито, — передаємо кількість справ.
+  closedTotal?: number,
+  // Скільки шкоди закритий опис завдав архівному поганцю.
+  strike = ''
 ): Promise<void> {
   try {
     if (!archive || !fund || !opys) return;
-    const { done, totalCases, doneCases } = await isDescriptionFullyDone(archive, fund, opys);
+    const { done, totalCases, doneCases } = closedTotal
+      ? { done: true, totalCases: closedTotal, doneCases: closedTotal }
+      : await isDescriptionFullyDone(archive, fund, opys);
     if (!done) return;
-    const claimBaseKey = `announce:desc:${descriptionKey({ archive, fund, opys })}`;
+    // ШІ-опис після дозаливки закривається вдруге і знову б'є поганця, тож про кожне
+    // закриття повідомляємо окремо: база називає його рівно один раз.
+    const claimBaseKey =
+      `announce:desc:${descriptionKey({ archive, fund, opys })}` +
+      (closedTotal ? `:${closedTotal}:${kyivDateString()}` : '');
     // Дешевий short-circuit — якщо всі групи вже отримали, нічого не робимо.
     if (await allChatsDelivered(claimBaseKey)) return;
     const text = fmt(pickRandom(cfg.groupAnnounce.descriptionDone), {
@@ -234,8 +246,12 @@ export async function maybeAnnounceDescriptionDone(
     });
     // Поканальний клейм: успіх лишає клейм, невдача звільняє (повтор при наступному
     // закритті справи з цього опису, якщо таке станеться).
-    await broadcast(text, claimBaseKey);
+    await broadcast(strike ? `${text}\n\n${strike}` : text, claimBaseKey);
   } catch (e) {
     console.error('maybeAnnounceDescriptionDone failed', e);
   }
 }
+
+// === Архівного поганця переможено ===
+export const announceVictory = (villainId: number, text: string) =>
+  broadcast(text, `announce:villain:${villainId}`);

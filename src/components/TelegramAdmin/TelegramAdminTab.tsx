@@ -2,12 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, RefreshCw, Save, UploadCloud, Wand2, Trash2, Plus, AlertTriangle } from 'lucide-react';
 import * as pdfjs from 'pdfjs-dist';
 import { TableColumn } from '../../types';
-import { tgApi, adminLogin, AdminProfile, BotHostState, CaseImageAuditRow } from '../../services/telegramApi';
-import { ADMIN_SCOPE_LABELS, AdminScope } from '../../telegram-bot/adminScopes';
+import { tgApi, adminLogin, AdminProfile, BotHostState, CaseImageAuditRow, DescriptionMode } from '../../services/telegramApi';
+import { ADMIN_SCOPE_LABELS, AdminScope, type RetiredAdminScope } from '../../telegram-bot/adminScopes';
 import { AdminAuthProvider, useAdminAuth } from './adminAuth';
 import { AdminsView } from './AdminsView';
 import { createDefaultColumns, createColumn, COLUMN_ROLE_LABELS, COLUMN_ROLE_OPTIONS, inferColumnRole } from '../../lib/tableColumns';
 import { detectViaGemini } from '../../lib/sliceDetection';
+import { DescriptionStorageView } from './DescriptionStorageView';
 import {
   parseNumberCell,
   compareNumberInfo,
@@ -18,9 +19,14 @@ import {
   type DupConfidence,
 } from '../../lib/duplicateResolver';
 import { checkUpload, formatPages } from '../../lib/uploadGuard';
+import { readingOrder } from '../../lib/aiLinking';
+import { isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { AiLayer, attachFree, caseText, confirmText, giveText, mergeAnswers, textsForPdf, usedTextIds, zonesFromTexts, type ZoneText } from '../../lib/aiZones';
+import { AiZonesPanel, type ZoneCase } from './AiZonesPanel';
+import { AiDescriptionsView } from './AiDescriptionsView';
 import { analyzeExportRules, normalizeCaseNumber, type SeqRow, type BboxPart } from '../../lib/exportRules';
-import { VerifUploadView } from '../CasesPreparation/VerifUploadView';
 import { BroadcastView } from './BroadcastView';
+import { VillainsView } from './VillainsView';
 import { DescriptionSettingsFields, useDescriptionSettings } from './DescriptionSettings';
 
 interface Props {
@@ -31,24 +37,22 @@ interface Props {
 
 // Вкладка = скоуп. Порядок тут — це порядок у навігації; модератор бачить лише
 // ті рядки, на які має право (суперадмін — усі).
-type TabKey = Exclude<AdminScope, 'quiz'>;
+type TabKey = Exclude<AdminScope, RetiredAdminScope>;
 
-// Перевірку доброчесності тимчасово вимкнено (CPU-ліміт Vercel): вкладка лишається
-// (бани/розблокування), але завантаження звіту недоступне. Серверний перемикач —
-// INTEGRITY_DISABLED у api/_telegram/index.ts; вмикати обидва разом.
+// @deprecated Вкладку «Перевірка доброчесності» прибрано; список заблокованих — в «Огляді».
+// Серверний перемикач — INTEGRITY_DISABLED у api/_telegram/index.ts; вмикати обидва разом.
 const INTEGRITY_DISABLED = true;
 
 const TABS: TabKey[] = [
   'setup',
   'questions',
   'cases',
+  'villains',
   'results',
   'process',
   'overview',
   'chart',
-  'integrity',
   'partners',
-  'puzzle',
   'broadcast',
   'admins',
 ];
@@ -119,13 +123,17 @@ const AdminShell: React.FC<Props> = ({ onClose, geminiKey, initialQuestions }) =
         {tab === 'setup' && <SetupView />}
         {tab === 'questions' && <QuestionsView initialQuestions={initialQuestions} />}
         {tab === 'cases' && <CasesPrepAdmin geminiKey={geminiKey} />}
+        {tab === 'villains' && <VillainsView />}
         {tab === 'results' && <ResultsView />}
-        {tab === 'process' && <ProcessDescriptionView geminiKey={geminiKey} />}
+        {tab === 'process' && (
+          <>
+            <ProcessDescriptionView geminiKey={geminiKey} />
+            <DescriptionStorageView />
+          </>
+        )}
         {tab === 'overview' && <OverviewView />}
         {tab === 'chart' && <ChartView />}
-        {tab === 'integrity' && <IntegrityView />}
         {tab === 'partners' && <PartnersView />}
-        {tab === 'puzzle' && <PuzzleView />}
         {tab === 'broadcast' && <BroadcastView />}
         {tab === 'admins' && <AdminsView />}
       </div>
@@ -135,13 +143,13 @@ const AdminShell: React.FC<Props> = ({ onClose, geminiKey, initialQuestions }) =
 
 // ==================== LOGIN GATE ====================
 
-// Вкладка «Підготовка справ» в адмінці: під-вкладки Телеграм (нарізка→бот) і Веб (імпорт→перевірка).
+// Вкладка «Підготовка справ» в адмінці: нарізка із заливкою та описи з ШІ-текстами.
 const CasesPrepAdmin: React.FC<{ geminiKey: string }> = ({ geminiKey }) => {
-  const [sub, setSub] = useState<'telegram' | 'web'>('telegram');
+  const [sub, setSub] = useState<'telegram' | 'descriptions'>('telegram');
   return (
     <div className="space-y-3">
       <div className="flex gap-1 border-b">
-        {([['telegram', 'Телеграм'], ['web', 'Веб']] as [typeof sub, string][]).map(([k, label]) => (
+        {([['telegram', 'Нарізка й заливка'], ['descriptions', 'Описи й ШІ-тексти']] as [typeof sub, string][]).map(([k, label]) => (
           <button
             key={k}
             onClick={() => setSub(k)}
@@ -153,9 +161,19 @@ const CasesPrepAdmin: React.FC<{ geminiKey: string }> = ({ geminiKey }) => {
           </button>
         ))}
       </div>
-      {sub === 'telegram' ? <CasesView geminiKey={geminiKey} mode="admin" /> : <VerifUploadView />}
+      {/* Нарізку не розмонтовуємо: у ній відкритий PDF і незалиті зони. */}
+      <div className={sub === 'telegram' ? '' : 'hidden'}>
+        <CasesView geminiKey={geminiKey} mode="admin" />
+      </div>
+      {sub === 'descriptions' && <AiDescriptionsView />}
     </div>
   );
+};
+
+const BATCH_MODE_LABEL: Record<DescriptionMode, string> = {
+  ai_check: 'ШІ-перевірка',
+  collaborative: 'Колективний',
+  parallel: 'Паралельний',
 };
 
 const LoginGate: React.FC<{ onSuccess: (p: AdminProfile) => void; onClose: () => void }> = ({
@@ -703,6 +721,9 @@ type Box = {
   // Поворот зони у градусах навколо її центру. Додатне значення — за годинниковою стрілкою.
   // 0 / undefined — вісь-вирівняний прямокутник (поведінка за замовчуванням).
   rotation?: number;
+  // Тексти ШІ цієї зони (id у AiLayer.texts) і чи треба їх звірити — див. src/lib/aiZones.ts.
+  ai?: number[];
+  aiDoubt?: boolean;
 };
 
 // Поворот точки навколо центру на заданий кут (у градусах).
@@ -820,6 +841,7 @@ interface SessionContainerMetadata {
   pdfName: string;
   pageBoxes: Record<number, Box[]>;
   pageLines?: Record<number, LineSet>;
+  ai?: AiLayer;
   meta: { archive: string; fund: string; opys: string };
 }
 
@@ -846,6 +868,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   geminiKey,
   mode: viewMode = 'admin',
 }) => {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<any>(null);
   const [pdfName, setPdfName] = useState('');
   const [page, setPage] = useState(1);
@@ -856,7 +879,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
-  const [uploadDone, setUploadDone] = useState<{ count: number } | null>(null);
+  const [uploadDone, setUploadDone] = useState<{ count: number; visible: boolean; ai: boolean; texts: number } | null>(null);
   // Захист від повторної заливки. Дозаливку нових сторінок перепитуємо раз на
   // опис у вкладці; дублікати — завжди.
   const confirmedAppendRef = useRef<Set<string>>(new Set());
@@ -880,7 +903,9 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   const [fund, setFund] = useState('');
   const [opys, setOpys] = useState('');
   // Режим обробки для всієї пачки. Фіксується при завантаженні справи.
-  const [batchMode, setBatchMode] = useState<'parallel' | 'collaborative'>('collaborative');
+  const [batchMode, setBatchMode] = useState<DescriptionMode>('ai_check');
+  // Скільки людей мають підтвердити справу (лише ШІ-перевірка).
+  const [neededChecks, setNeededChecks] = useState(2);
   // Per-опис оверрайди порогу підтверджень/балів (порожньо = глобальний дефолт).
   const { settings: descSettings, setSettings: setDescSettings, defaults: descDefaults } =
     useDescriptionSettings(archive, fund, opys);
@@ -904,12 +929,18 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     pdfName: string;
     pageBoxes: Record<number, Box[]>;
     pageLines?: Record<number, LineSet>;
+    ai?: AiLayer;
     meta?: { archive: string; fund: string; opys: string };
   };
   const [pendingRecovery, setPendingRecovery] = useState<PendingRecovery | null>(null);
   const recoveryPdfInputRef = useRef<HTMLInputElement>(null);
   // Виділені зони (id) — для обʼєднання у крос-сторінкові групи.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Тексти ШІ, накладені на PDF. aiPending — файл, для якого треба вирішити, що робити
+  // з уже намальованими зонами.
+  const [ai, setAi] = useState<AiLayer | null>(null);
+  const [aiPending, setAiPending] = useState<AiLayer | null>(null);
+  const [aiReading, setAiReading] = useState<{ done: number; total: number } | null>(null);
   // Lines-режим: альтернативний інструмент введення зон через перетин ліній.
   const [inputMode, setInputMode] = useState<'zones' | 'lines'>('zones');
   const [pageLines, setPageLines] = useState<Record<number, LineSet>>({});
@@ -975,6 +1006,17 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
 
   const setBoxesForPage = (p: number, fn: (prev: Box[]) => Box[]) => {
     setPageBoxes(prev => ({ ...prev, [p]: fn(prev[p] || []) }));
+  };
+  // Додати зони й одразу віддати їм вільні тексти ШІ з того самого місця.
+  const addZones = (added: Record<number, Box[]>, replace = false) => {
+    const only = new Set((Object.values(added) as Box[][]).flat().map(b => b.id));
+    setPageBoxes(prev => {
+      const next = { ...prev };
+      for (const [p, list] of Object.entries(added) as [string, Box[]][]) {
+        next[+p] = replace ? list : [...(next[+p] || []), ...list];
+      }
+      return ai ? attachFree(next, ai.texts, only) : next;
+    });
   };
 
   // ---------- Lines mode helpers ----------
@@ -1075,18 +1117,14 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       .map(p => ({ p, v: pageLines[p] }))
       .filter((x): x is { p: number; v: LineSet } => !!x.v && linesToZones(x.v).length > 0);
     if (pagesToProcess.length === 0) return;
-    setPageBoxes(prev => {
-      const next = { ...prev };
-      for (const { p, v } of pagesToProcess) {
-        const zones = linesToZones(v);
-        const newBoxes: Box[] = zones.map(z => {
-          const id = newId();
-          return { ...z, id, groupId: id };
-        });
-        next[p] = [...(next[p] || []), ...newBoxes];
-      }
-      return next;
-    });
+    const added: Record<number, Box[]> = {};
+    for (const { p, v } of pagesToProcess) {
+      added[p] = linesToZones(v).map(z => {
+        const id = newId();
+        return { ...z, id, groupId: id };
+      });
+    }
+    addZones(added);
     setPageLines(prev => {
       const next = { ...prev };
       for (const { p } of pagesToProcess) delete next[p];
@@ -1151,6 +1189,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           pdfName: pendingRecovery.pdfName,
           pageBoxes: pendingRecovery.pageBoxes,
           pageLines: pendingRecovery.pageLines,
+          ai: pendingRecovery.ai,
           meta: pendingRecovery.meta,
         },
         pdfBuf
@@ -1233,6 +1272,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     setUploadDone(null);
     setPageBoxes({});
     setPageLines({});
+    setAi(null);
+    setAiPending(null);
     try {
       const buf = await file.arrayBuffer();
       // ВАЖЛИВО: передаємо pdf.js НЕЗАЛЕЖНУ копію байтів. Інакше воркер pdf.js
@@ -1280,6 +1321,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       const t = e.target as HTMLElement | null;
       const tag = t?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return;
+      if (rootRef.current?.offsetParent === null) return; // нарізку сховано за іншою під-вкладкою
       if (e.key === 'ArrowLeft') setPage(p => Math.max(1, p - 1));
       else setPage(p => Math.min(pdf.numPages, p + 1));
     };
@@ -1308,7 +1350,13 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         const h = b.h * canvas.height;
         // Якщо зона у крос-сторінковій групі — її колір унікальний за groupId.
         const inGroup = (groups.get(b.groupId)?.length || 0) > 1;
-        const color = inGroup ? colorFromId(b.groupId) : 'rgba(99,102,241,0.95)';
+        // Справа без тексту ШІ — червона, з непевним текстом — бурштинова.
+        const text = ai ? caseTextOf(b.groupId) : null;
+        const color =
+          ai && !text ? 'rgba(220,38,38,0.95)'
+          : text?.doubt ? 'rgba(217,119,6,0.95)'
+          : inGroup ? colorFromId(b.groupId)
+          : 'rgba(99,102,241,0.95)';
         const isSelected = selectedIds.has(b.id);
         ctx.globalAlpha = dimZones ? 0.35 : 1;
         // Поворот зони — обертаємо систему координат навколо центру; усе нижче
@@ -1332,7 +1380,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         ctx.setLineDash([]);
         // Чіп номера + позначка групи. У мультизонній групі — лейбл «N.M»,
         // де N — номер групи, M — порядок частини всередині (1 = найвища).
-        const chipLabel = labelForBox(b, idx);
+        const chipLabel = labelForBox(b, idx) + (ai && !text ? ' без тексту' : text?.doubt ? ' звірити' : '');
         ctx.font = 'bold 18px sans-serif';
         const labelWidth = ctx.measureText(chipLabel).width;
         const chipW = Math.max(28, labelWidth + 14) + (inGroup ? 22 : 0);
@@ -1566,7 +1614,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     img.src = pageImage;
     // selectedIds + groups впливають на стиль рендеру
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageImage, boxes, selectedIds, pageBoxes, inputMode, pageLines]);
+  }, [pageImage, boxes, selectedIds, pageBoxes, inputMode, pageLines, ai]);
 
   // Координати в нормалізованій системі (0..1).
   const normFromEvent = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1933,7 +1981,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       return;
     }
     const id = newId();
-    setBoxesForPage(page, prev => [...prev, { x, y, w, h, id, groupId: id }]);
+    addZones({ [page]: [{ x, y, w, h, id, groupId: id }] });
   };
 
   const removeBox = (i: number) => {
@@ -1985,6 +2033,10 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     return map;
   })();
 
+  // Текст ШІ справи — разом з усіх її зон; null = ШІ нічого не прочитав.
+  const caseTextOf = (gid: string) =>
+    ai ? caseText(ai, (groups.get(gid) || []).map(it => ({ page: it.page, zone: it.box }))) : null;
+
   // Групи з > 1 зон — те, що цікаво показати у панелі.
   const multiBoxGroups = [...groups.entries()].filter(([, items]) => items.length > 1);
 
@@ -2034,7 +2086,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       return next;
     });
     setSelectedIds(new Set());
-    setMsg(`✅ Обʼєднано ${selectedIds.size} зон в одну справу.`);
+    setMsg(`✅ Обʼєднано ${selectedIds.size} зон в одну справу${ai ? ', їхні тексти ШІ теж' : ''}.`);
   };
 
   // «Розплодити» спільну СПРАВУ (одну або кілька зон) на N окремих справ.
@@ -2175,6 +2227,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       pdfName,
       pageBoxes,
       ...(Object.keys(linesToSave).length > 0 ? { pageLines: linesToSave } : {}),
+      ...(ai ? { ai } : {}),
       meta: { archive, fund, opys },
     };
     let jsonBytes: Uint8Array;
@@ -2221,6 +2274,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       pdfName: string;
       pageBoxes: Record<number, Box[]>;
       pageLines?: Record<number, LineSet>;
+      ai?: AiLayer;
       meta?: { archive: string; fund: string; opys: string };
     },
     pdfBuf: ArrayBuffer
@@ -2246,10 +2300,13 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           groupId: b.groupId || id,
           ...(typeof b.groupOrder === 'number' ? { groupOrder: b.groupOrder } : {}),
           ...(typeof b.rotation === 'number' && b.rotation ? { rotation: b.rotation } : {}),
+          ...(Array.isArray(b.ai) && b.ai.length ? { ai: b.ai, aiDoubt: !!b.aiDoubt } : {}),
         };
       });
     });
     setPageBoxes(restored);
+    setAi(data.ai || null);
+    setAiPending(null);
     const restoredLines: Record<number, LineSet> = {};
     Object.entries(data.pageLines || {}).forEach(([k, v]) => {
       const ls = v as any;
@@ -2314,6 +2371,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             pdfName: metaParsed.pdfName,
             pageBoxes: metaParsed.pageBoxes || {},
             pageLines: metaParsed.pageLines,
+            ai: metaParsed.ai,
             meta: metaParsed.meta,
           });
           setMsg(
@@ -2326,6 +2384,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             pdfName: metaParsed.pdfName,
             pageBoxes: metaParsed.pageBoxes || {},
             pageLines: metaParsed.pageLines,
+            ai: metaParsed.ai,
             meta: metaParsed.meta,
           },
           pdfBuf
@@ -2339,6 +2398,9 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       // ---- Старий JSON-формат: повна сесія в одному рядку з PDF як base64. ----
       const text = await file.text();
       const data: SessionFile = JSON.parse(text);
+      if (Array.isArray((data as any)?.tableStructure)) {
+        throw new Error('це файл із текстами ШІ. Спершу відкрийте PDF, а потім натисніть «Накласти тексти ШІ»');
+      }
       if (!data?.pdfBase64 || !data?.pdfName) {
         throw new Error('Файл сесії пошкоджений (немає PDF)');
       }
@@ -2369,6 +2431,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         });
       });
       setPageBoxes(restored);
+      setAi(null);   // у старому форматі текстів ШІ не було
+      setAiPending(null);
       // Відновлюємо лінії (з v2+; для v1 — просто буде {}).
       const restoredLines: Record<number, LineSet> = {};
       Object.entries(data.pageLines || {}).forEach(([k, v]) => {
@@ -2472,7 +2536,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             const id = newId();
             return { x: b.x, y: b.y, w: b.w, h: b.h, id, groupId: id };
           });
-          setBoxesForPage(pageNum, () => found);
+          addZones({ [pageNum]: found }, true);
           totalFound += found.length;
           newLogs.push({
             page: pageNum,
@@ -2634,6 +2698,188 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     return safe.toDataURL('image/jpeg', 0.88).split(',')[1];
   };
 
+  // Картинка справи: фрагменти всіх її зон, склеєні в одну.
+  const makePageSource = () => {
+    // Кеш — щоб не рендерити ту саму сторінку двічі.
+    const cache = new Map<number, string>();
+    return async (p: number, fresh = false): Promise<string> => {
+      if (!fresh && cache.has(p)) return cache.get(p)!;
+      const dataUrl = !fresh && p === page ? pageImage : await renderPageToDataUrl(pdf, p);
+      cache.set(p, dataUrl);
+      return dataUrl;
+    };
+  };
+  const cropCase = async (
+    items: { page: number; box: Box }[],
+    getPageImage: ReturnType<typeof makePageSource>
+  ): Promise<string> => {
+    const crops: string[] = [];
+    for (const it of items) {
+      let crop = await cropBoxToDataUrl(await getPageImage(it.page), it.box);
+      // Порожній кроп — найімовірніше, зламаний рендер сторінки. Одна спроба
+      // перерендерити її наново, інакше зупиняємось: справу з білою/чорною
+      // картинкою в канал не шлемо.
+      if (crop.blank) crop = await cropBoxToDataUrl(await getPageImage(it.page, true), it.box);
+      if (crop.blank) {
+        throw new Error(
+          `Фрагмент на сторінці ${it.page} вийшов порожнім (однотонним). ` +
+            `Відкрийте цю сторінку й перевірте, що скан видно; якщо ні — перезавантажте вкладку адмінки. ` +
+            `Якщо зона справді порожня — видаліть її.`
+        );
+      }
+      crops.push(crop.dataUrl);
+    }
+    return stackImagesVertically(crops);
+  };
+
+  // ---------- Тексти ШІ на PDF ----------
+  const applyAi = (layer: AiLayer, replace: boolean) => {
+    let next: Record<number, Box[]>;
+    if (replace) {
+      next = zonesFromTexts(layer.texts, newId);
+    } else {
+      const bare: Record<number, Box[]> = {};
+      for (const [p, list] of Object.entries(pageBoxes) as [string, Box[]][]) {
+        bare[+p] = list.map(b => ({ ...b, ai: undefined, aiDoubt: undefined }));
+      }
+      next = attachFree(bare, layer.texts);
+    }
+    setAi(layer);
+    setAiPending(null);
+    setPageBoxes(next);
+    setSelectedIds(new Set());
+    setUploadDone(null);
+    const zones = (Object.values(next) as Box[][]).flat();
+    const noBox = layer.texts.filter(t => !t.box || t.page === null).length;
+    setMsg(
+      (replace
+        ? `✅ Зон ШІ: ${zones.length}. Перевірте їх: зайві видаліть, розірвані з'єднайте.`
+        : `✅ Тексти отримали зон: ${zones.filter(z => z.ai?.length).length} із ${zones.length}.`) +
+        (noBox ? `\n⚠ Текстів без координат: ${noBox}. Додайте їх до справ зі списку «Тексти без зони».` : '')
+    );
+  };
+
+  const openAiFile = async (file: File) => {
+    setMsg('');
+    setAiPending(null);
+    try {
+      const data = parseAiTextFile(await file.text());
+      const { texts, sameName, sources } = textsForPdf(data, pdfName);
+      if (texts.length === 0) {
+        throw new Error(`у файлі тексти кількох PDF (${sources.join(', ')}), але «${pdfName}» серед них немає.`);
+      }
+      if (texts.some(t => t.page !== null && t.page > pdf.numPages)) {
+        throw new Error(`у файлі є сторінки, яких немає в цьому PDF (у ньому ${pdf.numPages}). Схоже, це тексти іншого опису.`);
+      }
+      if (!texts.some(t => t.box && t.page !== null)) {
+        throw new Error(
+          'у файлі немає координат, тож накласти тексти на PDF не можна. Заливайте справи як зазвичай, ' +
+            'а файл завантажте в «Описи й ШІ-тексти»: там зв\'яжемо їх за порядком на сторінці.'
+        );
+      }
+      if (!sameName && !window.confirm(`Тексти зроблено з файлу «${sources[0]}», а відкрито «${pdfName}». Це той самий опис?`)) return;
+      const layer: AiLayer = {
+        fileName: file.name,
+        columns: data.columns,
+        show: data.columns.map(c => c.filled > 0),
+        score: data.columns.map(c => !isCommentLabel(c.label)),
+        texts: texts.map((t, i) => ({ id: i + 1, page: t.page, box: t.box, answers: t.answers })),
+      };
+      if (totalBoxes > 0) setAiPending(layer);
+      else applyAi(layer, true);
+    } catch (e: any) {
+      setMsg(`❌ ${file.name}: ${e.message}`);
+    }
+  };
+
+  const closeAi = () => {
+    if (!window.confirm('Прибрати тексти ШІ з цього PDF? Зони залишаться, але справи заллються без текстів.')) return;
+    setAi(null);
+    setPageBoxes(prev => {
+      const next: Record<number, Box[]> = {};
+      for (const [p, list] of Object.entries(prev) as [string, Box[]][]) {
+        next[+p] = list.map(b => ({ ...b, ai: undefined, aiDoubt: undefined }));
+      }
+      return next;
+    });
+  };
+
+  // Тексти справи, яких не має жодна інша (спільний заголовок може бути в кількох).
+  const ownTextIds = (gid: string, others: Iterable<string>): Set<number> => {
+    const elsewhere = new Set([...others].flatMap(g => (g === gid ? [] : (groups.get(g) || []).flatMap(it => it.box.ai || []))));
+    return new Set((groups.get(gid) || []).flatMap(it => it.box.ai || []).filter(id => !elsewhere.has(id)));
+  };
+
+  // Прочитати справи ШІ просто з картинки: для зон, які додав адмін, і для тих, що
+  // після поділу мають чужий шматок тексту.
+  const readCases = async (gids: string[]) => {
+    if (!ai || !activeApiKey) return;
+    setBusy(true);
+    setMsg('');
+    setAiReading({ done: 0, total: gids.length });
+    let id = ai.texts.reduce((m, t) => Math.max(m, t.id), 0);
+    let done = 0;
+    let empty = 0;
+    try {
+      const { GeminiService } = await import('../../services/geminiService');
+      const service = new GeminiService({
+        keys: [activeApiKey],
+        model: localStorage.getItem('gemini_model') || undefined,
+        recognitionLanguage: localStorage.getItem('gemini_recognition_language') || undefined,
+      });
+      const columns = ai.columns.map((c, i): TableColumn => ({ id: `c${i}`, label: c.label, role: c.role as TableColumn['role'] }));
+      const getPageImage = makePageSource();
+      for (const gid of gids) {
+        const items = groups.get(gid);
+        if (!items) continue;
+        const rows: any[] = await service.processPage(await cropCase(items, getPageImage), columns);
+        const answers = mergeAnswers(
+          ai.columns.map(c => c.role),
+          rows.map(r => columns.map(c => String(r?.data?.[c.id] ?? '')))
+        );
+        if (answers.some(Boolean)) {
+          const { x, y, w, h } = items[0].box;
+          const text: ZoneText = { id: ++id, page: items[0].page, box: [x, y, w, h], answers };
+          const old = ownTextIds(gid, groups.keys());
+          setAi(prev => prev && { ...prev, texts: [...prev.texts.filter(t => !old.has(t.id)), text] });
+          setPageBoxes(prev => giveText(prev, gid, items[0].box.id, text.id, true));
+        } else {
+          empty++;
+        }
+        done++;
+        setAiReading({ done, total: gids.length });
+      }
+      setMsg(`✅ Прочитано справ: ${done - empty}.` + (empty ? ` ШІ нічого не побачив: ${empty}.` : ''));
+    } catch (e: any) {
+      setMsg(`❌ Читання ШІ зупинилося: ${e?.message || e}\nПрочитано: ${done - empty} із ${gids.length}.`);
+    } finally {
+      setBusy(false);
+      setAiReading(null);
+    }
+  };
+
+  // Дані для панелі: справи в порядку сторінок і тексти, які нікому не дісталися.
+  const zoneCases: ZoneCase[] = ai
+    ? pagesWithBoxes.flatMap(p =>
+        (pageBoxes[p] || []).flatMap((b, i) => {
+          const items = groups.get(b.groupId)!;
+          if (items.length > 1 && [...items].sort((x, y) => x.page - y.page)[0].page !== p) return [];
+          if ((pageBoxes[p] || []).findIndex(x => x.groupId === b.groupId) !== i) return [];
+          return [{
+            gid: b.groupId,
+            label: items.length > 1 ? `Справа №${groupNumber.get(b.groupId)}` : `#${i + 1}`,
+            pages: [...new Set(items.map(it => it.page))],
+            text: caseTextOf(b.groupId),
+          }];
+        })
+      )
+    : [];
+  const usedTexts = usedTextIds(pageBoxes);
+  const freeTexts = (ai?.texts || []).filter(t => !usedTexts.has(t.id));
+  const selectedGroups = new Set(allBoxesWithPage.filter(it => selectedIds.has(it.box.id)).map(it => it.box.groupId));
+  const targetGroup = selectedGroups.size === 1 ? [...selectedGroups][0] : null;
+  const troublePages = new Set(zoneCases.filter(c => !c.text || c.text.doubt).flatMap(c => c.pages));
+
   // Замок від паралельного запуску: між кліком і заливкою є запит стану опису,
   // і без замка другий клік запускав другу таку саму чергу (кожна справа двічі).
   // Саме ref, а не busy: він змінюється миттєво, без очікування перерендеру.
@@ -2660,18 +2906,40 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       return;
     }
 
-    // Дефолтний режим — колективний. Якщо обрано інший, перепитуємо.
-    if (batchMode !== 'collaborative') {
+    // Основний режим — ШІ-перевірка. Якщо обрано інший, перепитуємо.
+    if (batchMode !== 'ai_check') {
       const ok = window.confirm(
-        'За замовчуванням рекомендується колективний режим (один варіант + підтвердження).\n\n' +
-          'Ви обрали "Паралельний" — кожен користувач писатиме власний варіант (≥3 версії на справу). Продовжити?'
+        `Ви обрали режим «${BATCH_MODE_LABEL[batchMode]}», а основний — «ШІ-перевірка».\n\n` +
+          'У цьому режимі люди вводять текст самі, без тексту від ШІ. Змінити режим після заливки не можна.\n\n' +
+          `Точно заливати в режимі «${BATCH_MODE_LABEL[batchMode]}»?`
       );
       if (!ok) return;
+    } else if (!Number.isInteger(neededChecks) || neededChecks < 1 || neededChecks > 10) {
+      setMsg('❌ Кількість перевірок має бути від 1 до 10.');
+      return;
+    }
+    const layer = batchMode === 'ai_check' ? ai : null;
+    if (layer) {
+      if (!layer.columns.some((_, i) => layer.show[i] && layer.score[i])) {
+        setMsg('❌ У «Поля й бали» не вибрано жодного поля, за яке дають бали.');
+        return;
+      }
+      const bare = zoneCases.filter(c => !c.text);
+      if (bare.length > 0) {
+        const pagesList = formatPages([...new Set(bare.flatMap(c => c.pages))].sort((a, b) => a - b));
+        const ok = window.confirm(
+          `⚠️ ТЕКСТІВ ШІ МЕНШЕ, НІЖ СПРАВ\n\nБез тексту: ${bare.length} із ${groups.size} (стор. ${pagesList}).\n` +
+            'Учасники вводитимуть їх самі, за кожну – не більше 10 балів.\n\n' +
+            'Щоб додати тексти, скасуйте заливку й натисніть «Прочитати їх ШІ».\n\nЗалити так?'
+        );
+        if (!ok) return;
+      }
     }
 
     // Захист від повторної заливки: чи цей опис уже є в боті і чи ці зони /
     // сторінки вже мають справи (логіка — src/lib/uploadGuard.ts).
     const descKey = `${archive.trim()}|${fund.trim()}|${opys.trim()}|${pdfName}`;
+    let isNewDescription = false;
     {
       let st: Awaited<ReturnType<typeof tgApi.descriptionUploadStatus>>;
       setMsg('Перевіряю, чи опис уже завантажено…');
@@ -2682,6 +2950,25 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         return;
       }
       setMsg('');
+      isNewDescription = st.total === 0;
+      if (st.mode && (st.mode === 'ai_check') !== (batchMode === 'ai_check')) {
+        setMsg(
+          `❌ Опис ${archive.trim()} ${fund.trim()}-${opys.trim()} уже залито в режимі «${BATCH_MODE_LABEL[st.mode]}» (справ: ${st.total}).\n` +
+            'Змішувати з ним інший режим не можна: бали й експорт у них різні. Виберіть той самий режим.'
+        );
+        return;
+      }
+      if (st.purged && st.total === 0) {
+        const ok = window.confirm(
+          `⚠️ ЦЕЙ ОПИС УЖЕ РОЗПІЗНАЛИ\n\n` +
+            `${archive.trim()} ${fund.trim()}-${opys.trim()}: ${st.purged.cases} справ, вивантажено й видалено з бази ` +
+            `${new Date(st.purged.at).toLocaleDateString('uk-UA')}.\n\nЗалити його ще раз?`
+        );
+        if (!ok) {
+          setMsg('Заливку скасовано: опис уже розпізнано й видалено з бази.');
+          return;
+        }
+      }
       const retry = uploadRetryRef.current;
       const check = checkUpload({
         existingTotal: st.total,
@@ -2724,15 +3011,47 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       }
     }
 
-    // Кешуємо зображення сторінок щоб не рендерити одну і ту саму двічі
-    // (у випадку груп з кількома зонами на одній сторінці).
-    const pageCache = new Map<number, string>();
-    const getPageImage = async (p: number): Promise<string> => {
-      if (pageCache.has(p)) return pageCache.get(p)!;
-      const dataUrl = p === page ? pageImage : await renderPageToDataUrl(pdf, p);
-      pageCache.set(p, dataUrl);
-      return dataUrl;
-    };
+    // Новий опис створюється прихованим: учасники побачать його, коли адмін увімкне.
+    // Кількість перевірок наявного опису дозаливка не змінює (для цього є «Описи й ШІ-тексти»).
+    let visibleNow = false;
+    let aiColumns: number[] = [];   // яка колонка файлу ШІ йде в яке поле опису
+    try {
+      const r = await tgApi.prepareDescription(
+        { archive: archive.trim(), fund: fund.trim(), opys: opys.trim() },
+        batchMode,
+        batchMode === 'ai_check' && isNewDescription ? neededChecks : null
+      );
+      visibleNow = r.enabled;
+      if (layer) {
+        if (
+          r.spare_texts > 0 &&
+          !window.confirm(
+            `В описі вже є ШІ-тексти без справи: ${r.spare_texts}. Якщо вони з цих самих сторінок, то подвояться.\n\n` +
+              'Прибрати їх можна в «Описи й ШІ-тексти». Продовжити заливку?'
+          )
+        ) {
+          setMsg('Заливку скасовано: в описі є ШІ-тексти без справи.');
+          return;
+        }
+        if (r.questions.length === 0 || (isNewDescription && r.spare_texts === 0)) {
+          const { columns, ...settings } = planFields(layer.columns, layer.show, layer.score);
+          await tgApi.saveAiSettings(r.id, settings);
+          aiColumns = columns;
+        } else {
+          const missing = missingFields(layer.columns, r.questions);
+          if (missing.length > 0) {
+            setMsg(`❌ У файлі текстів ШІ немає полів, які вже є в описі: ${missing.join(', ')}. Заливку не почато.`);
+            return;
+          }
+          aiColumns = matchColumns(layer.columns, r.questions);
+        }
+      }
+    } catch (e: any) {
+      setMsg(`❌ ${e.message}\nЗаливку не почато.`);
+      return;
+    }
+
+    const getPageImage = makePageSource();
 
     // Збираємо групи (одна група = одна справа в каналі).
     const groupsArr = [...groups.entries()].map(([gid, items]) => ({ gid, items }));
@@ -2742,30 +3061,12 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     setMsg('');
     setUploadProgress({ done: 0, total });
     let done = 0;
+    let texts = 0;
     try {
       for (const { gid, items } of groupsArr) {
         // items уже відсортовані по (page, y).
-        const crops: string[] = [];
-        for (const it of items) {
-          let crop = await cropBoxToDataUrl(await getPageImage(it.page), it.box);
-          if (crop.blank) {
-            // Порожній кроп — найімовірніше, зламаний рендер сторінки. Одна спроба
-            // перерендерити її наново, інакше зупиняємось: справу з білою/чорною
-            // картинкою в канал не шлемо.
-            const fresh = await renderPageToDataUrl(pdf, it.page);
-            pageCache.set(it.page, fresh);
-            crop = await cropBoxToDataUrl(fresh, it.box);
-          }
-          if (crop.blank) {
-            throw new Error(
-              `Фрагмент на сторінці ${it.page} вийшов порожнім (однотонним). ` +
-                `Відкрийте цю сторінку й перевірте, що скан видно; якщо ні — перезавантажте вкладку адмінки. ` +
-                `Якщо зона справді порожня — видаліть її.`
-            );
-          }
-          crops.push(crop.dataUrl);
-        }
-        const finalBase64 = await stackImagesVertically(crops);
+        const finalBase64 = await cropCase(items, getPageImage);
+        const text = layer ? caseTextOf(gid) : null;
         const firstPage = items[0].page;
         const allPages = [...new Set(items.map(i => i.page))];
         await tgApi.uploadCase({
@@ -2773,18 +3074,32 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           mime: 'image/jpeg',
           sourcePdf: pdfName,
           page: allPages.length > 1 ? allPages.join(',') : firstPage,
-          bbox: { groupId: gid, parts: items.map(i => ({ page: i.page, ...i.box })) },
+          bbox: {
+            groupId: gid,
+            // Тексти ШІ йдуть окремо, у рамці їхні id не потрібні.
+            parts: items.map(({ page: p, box: { ai: _ai, aiDoubt: _doubt, ...box } }) => ({ page: p, ...box })),
+          },
           archive: archive.trim(),
           fund: fund.trim(),
           opys: opys.trim(),
           mode: batchMode,
+          ord: readingOrder({ page: firstPage, ...items[0].box }),
+          aiText: text
+            ? { answers: pickAnswers(text.answers, aiColumns), page: text.page, box: text.box, link: text.doubt ? 'weak' : 'manual' }
+            : undefined,
           targetSubmissions: descSettings.targetSubmissions,
           pointsRecognition: descSettings.pointsRecognition,
           pointsVerification: descSettings.pointsVerification,
           difficulty: descSettings.difficulty,
         });
         done++;
+        if (text) texts++;
         setUploadProgress({ done, total });
+        if (layer) {
+          // Залитий текст прибираємо разом із зоною, щоб він не показувався як вільний.
+          const sent = ownTextIds(gid, groupsArr.slice(done).map(g => g.gid));
+          setAi(prev => prev && { ...prev, texts: prev.texts.filter(t => !sent.has(t.id)) });
+        }
         // Прибираємо успішно завантажені зони з UI — щоб ретрай не дублював.
         setPageBoxes(prev => {
           const next: Record<number, Box[]> = {};
@@ -2797,7 +3112,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       }
       uploadRetryRef.current = null;
       setSelectedIds(new Set());
-      setUploadDone({ count: done });
+      setUploadDone({ count: done, visible: visibleNow, ai: batchMode === 'ai_check', texts });
     } catch (e: any) {
       uploadRetryRef.current = { descKey, groupIds: new Set(groupsArr.slice(done).map(g => g.gid)) };
       setMsg(
@@ -2923,7 +3238,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={rootRef}>
       {/* Архівні реквізити — обовʼязкові, спільні для всієї пачки.
           Коли все заповнено і PDF відкрито, згортаємо в один компактний рядок. */}
       {metaCollapsed && metaValid ? (
@@ -2935,7 +3250,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           <span className="text-slate-400">•</span>
           <span className="text-slate-500">Режим:</span>
           <span className="font-medium text-slate-800">
-            {batchMode === 'collaborative' ? 'Колективний' : 'Паралельний'}
+            {BATCH_MODE_LABEL[batchMode]}
           </span>
           <button
             onClick={() => setMetaCollapsed(false)}
@@ -2994,6 +3309,16 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
               <input
                 type="radio"
                 name="batchMode"
+                value="ai_check"
+                checked={batchMode === 'ai_check'}
+                onChange={() => setBatchMode('ai_check')}
+              />
+              <span><b>ШІ-перевірка</b> (основний) — люди виправляють текст, прочитаний ШІ</span>
+            </label>
+            <label className="inline-flex items-center gap-1 cursor-pointer">
+              <input
+                type="radio"
+                name="batchMode"
                 value="parallel"
                 checked={batchMode === 'parallel'}
                 onChange={() => setBatchMode('parallel')}
@@ -3012,10 +3337,25 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             </label>
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Режим фіксується при завантаженні справи. Поточні справи в БД не змінюються.
+            Режим фіксується при заливці. Новий опис прихований від учасників, доки ви не ввімкнете його у «Описи й ШІ-тексти».
           </div>
         </div>
-        <DescriptionSettingsFields value={descSettings} onChange={setDescSettings} defaults={descDefaults} />
+        {batchMode === 'ai_check' ? (
+          <label className="mt-3 pt-3 border-t border-slate-200 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+            Скільки людей поспіль мають підтвердити справу
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={neededChecks || ''}
+              onChange={e => setNeededChecks(Number(e.target.value))}
+              className="border rounded px-2 py-1 text-sm w-16"
+            />
+            <span className="text-slate-500">Для вже залитого опису змінюється в «Описи й ШІ-тексти».</span>
+          </label>
+        ) : (
+          <DescriptionSettingsFields value={descSettings} onChange={setDescSettings} defaults={descDefaults} />
+        )}
       </section>
       )}
 
@@ -3121,6 +3461,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
                 setPdfName('');
                 setPageImage('');
                 setPageBoxes({});
+                setAi(null);
+                setAiPending(null);
               }}
               className="text-xs text-slate-500 hover:text-red-600"
             >
@@ -3185,6 +3527,23 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
                 </button>
               </>
             )}
+            <label
+              className={`px-3 py-1.5 bg-emerald-600 text-white text-sm rounded cursor-pointer hover:bg-emerald-700 ${busy ? 'opacity-50 pointer-events-none' : ''}`}
+              title="Файл .json зі сторінки розпізнавання: на PDF з'являться зони ШІ разом із прочитаним текстом"
+            >
+              Накласти тексти ШІ
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                disabled={busy}
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) openAiFile(f);
+                }}
+              />
+            </label>
             <button
               onClick={exportSession}
               disabled={!pdfBuffer}
@@ -3218,6 +3577,25 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             )}
           </div>
 
+          {aiPending && (
+            <div className="border border-amber-300 bg-amber-50 rounded p-3 text-sm space-y-2">
+              <div>
+                На PDF уже є зони: <b>{totalBoxes}</b>. У файлі «{aiPending.fileName}» текстів: <b>{aiPending.texts.length}</b>.
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => applyAi(aiPending, false)} className="px-3 py-1 bg-indigo-600 text-white rounded text-xs">
+                  Лишити мої зони й додати до них тексти
+                </button>
+                <button onClick={() => applyAi(aiPending, true)} className="px-3 py-1 border border-slate-300 bg-white rounded text-xs">
+                  Замінити мої зони зонами ШІ
+                </button>
+                <button onClick={() => setAiPending(null)} className="px-3 py-1 text-xs text-slate-600">
+                  Скасувати
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Бейджи сторінок з зонами — швидка навігація */}
           {pagesWithBoxes.length > 0 && (
             <div className="flex flex-wrap gap-1 items-center text-xs text-slate-600">
@@ -3227,9 +3605,11 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
                   key={p}
                   onClick={() => setPage(p)}
                   className={`px-2 py-0.5 rounded border ${
-                    p === page ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300 hover:border-indigo-400'
+                    p === page ? 'bg-indigo-600 text-white border-indigo-600'
+                    : troublePages.has(p) ? 'bg-rose-50 border-rose-400 text-rose-800'
+                    : 'bg-white border-slate-300 hover:border-indigo-400'
                   }`}
-                  title={`Перейти на сторінку ${p}`}
+                  title={troublePages.has(p) ? `Сторінка ${p}: є справи без тексту ШІ або з непевним текстом` : `Перейти на сторінку ${p}`}
                 >
                   {p} <span className="opacity-70">({pageBoxes[p].length})</span>
                 </button>
@@ -3487,6 +3867,34 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         </div>
       )}
 
+      {ai && (
+        <AiZonesPanel
+          layer={ai}
+          cases={zoneCases}
+          free={freeTexts}
+          page={page}
+          target={targetGroup}
+          busy={busy}
+          canRead={!!activeApiKey}
+          reading={aiReading}
+          onFields={v => setAi(prev => prev && { ...prev, ...v })}
+          onGoTo={setPage}
+          onRead={readCases}
+          onConfirm={gid => setPageBoxes(prev => confirmText(prev, gid))}
+          onDetach={gid => setPageBoxes(prev => giveText(prev, gid, '', null, true))}
+          onRestore={t => {
+            const back: Record<number, Box[]> = zonesFromTexts([t], newId);
+            setBoxesForPage(t.page!, prev => [...prev, ...back[t.page!]]);
+          }}
+          onAdd={t => {
+            if (!targetGroup) return;
+            const first = groups.get(targetGroup)![0].box.id;
+            setPageBoxes(prev => giveText(prev, targetGroup, first, t.id, false));
+          }}
+          onClose={closeAi}
+        />
+      )}
+
       {/* Прогрес-бар */}
       {/* Лог розпізнавання */}
       {recogLog.length > 0 && (
@@ -3593,10 +4001,19 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       {uploadDone && (
         <div className="border-2 border-green-500 bg-green-50 rounded p-3 text-sm text-green-800 font-medium">
           ✅ Готово: завантажено {uploadDone.count} справ у канал.
+          <div className="font-normal mt-1">
+            {uploadDone.visible
+              ? 'Опис увімкнено, учасники вже бачать ці справи.'
+              : uploadDone.texts > 0
+                ? `Тексти ШІ залито разом зі справами: ${uploadDone.texts}. Опис поки прихований, увімкніть його в «Підготовка справ» → «Описи й ШІ-тексти».`
+              : uploadDone.ai
+                ? 'Опис поки прихований. Далі в адмінці: «Підготовка справ» → «Описи й ШІ-тексти» → завантажити тексти й увімкнути опис.'
+                : 'Опис поки прихований. Увімкніть його в адмінці: «Підготовка справ» → «Описи й ШІ-тексти».'}
+          </div>
         </div>
       )}
 
-      {msg && <div className="text-sm">{msg}</div>}
+      {msg && <div className="text-sm whitespace-pre-wrap">{msg}</div>}
     </div>
   );
 };
@@ -4228,6 +4645,103 @@ type DescFilter = 'all' | 'done' | 'pending';
 const DESC_PAGE_SIZE = 50;
 const USERS_PAGE_SIZE = 100;
 
+// Заблоковані користувачі: легкий запит, вантажиться по кнопці. Заблокувати можна
+// в картці користувача.
+const BannedUsersPanel: React.FC = () => {
+  // Список заблокованих користувачів (вантажиться по кнопці) + стан кнопок «Розблокувати».
+  type BannedUser = { tgId: string; displayName: string; banReason: string; bannedAt: string; bannedBy: string; source: 'tg' | 'web' };
+  const [bannedList, setBannedList] = useState<BannedUser[] | null>(null);
+  const [bannedBusy, setBannedBusy] = useState(false);
+  const [bannedErr, setBannedErr] = useState('');
+  const [unbanState, setUnbanState] = useState<Record<string, string>>({});
+
+  // Завантажити список заблокованих (легкий slim-запит).
+  const loadBanned = async () => {
+    setBannedBusy(true);
+    setBannedErr('');
+    try {
+      const r = await tgApi.bannedUsers();
+      setBannedList(r.users || []);
+    } catch (e: any) {
+      setBannedErr(e.message || 'помилка');
+    } finally {
+      setBannedBusy(false);
+    }
+  };
+
+  // Розблокувати одного користувача.
+  const unbanOne = async (tgId: string) => {
+    if (!window.confirm('Розблокувати цього користувача? Він знову зможе виконувати дії.')) return;
+    setUnbanState(s => ({ ...s, [tgId]: 'busy' }));
+    try {
+      await tgApi.integrityUnban(tgId);
+      setUnbanState(s => ({ ...s, [tgId]: 'done' }));
+      setBannedList(list => (list ? list.filter(u => u.tgId !== tgId) : list));
+    } catch (e: any) {
+      setUnbanState(s => ({ ...s, [tgId]: `err:${e.message || 'помилка'}` }));
+    }
+  };
+
+  return (
+    <div className="border rounded p-3 bg-white">
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          onClick={loadBanned}
+          disabled={bannedBusy}
+          className="px-3 py-1.5 bg-slate-700 text-white rounded text-sm flex items-center gap-1 disabled:opacity-50"
+        >
+          <RefreshCw size={14} />
+          {bannedBusy ? 'Завантаження…' : bannedList ? 'Оновити список заблокованих' : '🚫 Показати заблокованих'}
+        </button>
+        {bannedList && (
+          <span className="text-sm text-slate-600">Заблоковано: <b>{bannedList.length}</b></span>
+        )}
+      </div>
+      {bannedErr && <div className="text-sm text-rose-700 mt-2">{bannedErr}</div>}
+      {bannedList && bannedList.length === 0 && (
+        <div className="text-sm text-slate-500 mt-2">Заблокованих користувачів немає.</div>
+      )}
+      {bannedList && bannedList.length > 0 && (
+        <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2">
+          {bannedList.map(u => {
+            const ust = unbanState[u.tgId] || '';
+            const ubusy = ust === 'busy';
+            const uerr = ust.startsWith('err:');
+            return (
+              <div
+                key={u.tgId}
+                className="border rounded p-2 bg-slate-50 flex items-start justify-between gap-2 text-sm"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium truncate">
+                    {u.displayName || '—'}{' '}
+                    <span className="text-xs text-slate-400">({u.source === 'web' ? 'веб' : 'TG'})</span>
+                  </div>
+                  <div className="text-xs text-slate-500 font-mono truncate">{u.tgId}</div>
+                  {u.bannedAt && (
+                    <div className="text-xs text-slate-400">
+                      заблоковано: {new Date(u.bannedAt).toLocaleString('uk-UA')}
+                    </div>
+                  )}
+                  {u.banReason && <div className="text-xs text-slate-500">причина: {u.banReason}</div>}
+                  {uerr && <div className="text-xs text-rose-700">{ust.slice(4)}</div>}
+                </div>
+                <button
+                  onClick={() => unbanOne(u.tgId)}
+                  disabled={ubusy}
+                  className="px-2 py-1 text-xs rounded font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shrink-0"
+                >
+                  {ubusy ? 'Розблокування…' : 'Розблокувати'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const OverviewView: React.FC = () => {
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -4453,7 +4967,12 @@ const OverviewView: React.FC = () => {
                 <tbody>
                   {descPageRows.map((d: any) => (
                     <tr key={`${d.source || 'tg'}:${d.key}`} className="border-b">
-                      <td className="p-1.5">{d.name}</td>
+                      <td className="p-1.5">
+                        {d.name}
+                        {d.purged && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">видалений</span>
+                        )}
+                      </td>
                       <td className="p-1.5">{srcLabel(d.source)}</td>
                       <td className="p-1.5 text-right">{d.doneCases}</td>
                       <td className="p-1.5 text-right">{d.totalCases}</td>
@@ -4475,6 +4994,8 @@ const OverviewView: React.FC = () => {
           </div>
         </section>
       )}
+
+      {sub === 'users' && <BannedUsersPanel />}
 
       {data && sub === 'users' && (
         <section>
@@ -4673,7 +5194,7 @@ const UserProfileModal: React.FC<{ tgId: string; onClose: () => void }> = ({ tgI
     } else if (
       !window.confirm(
         `Заблокувати "${name}"?\n\nКористувач більше не зможе виконати жодну дію — ` +
-        `ні в боті, ні на сайті. Розблокувати можна тут або у «Перевірці доброчесності».`
+        `ні в боті, ні на сайті. Розблокувати можна тут або у списку заблокованих в «Огляді».`
       )
     ) {
       return;
@@ -5325,7 +5846,7 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
   const [questions, setQuestions] = useState<any[]>([]);
   const [tgQuestions, setTgQuestions] = useState<any[]>([]);
   const [descriptions, setDescriptions] = useState<
-    { key: string; name: string; donePct: number; doneCases: number; totalCases: number; source: 'tg' | 'web' }[]
+    { key: string; name: string; donePct: number; doneCases: number; totalCases: number; source: 'tg' | 'web'; purged: boolean; mode: string }[]
   >([]);
   const [descKey, setDescKey] = useState('');
   const [descSource, setDescSource] = useState<'tg' | 'web'>('tg');
@@ -5342,8 +5863,9 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
   const [bulkLLM, setBulkLLM] = useState<{ done: number; total: number; current: number | null } | null>(null);
   const bulkCancelRef = useRef(false);
 
-  const descName =
-    descriptions.find(d => d.key === descKey && d.source === descSource)?.name || '';
+  const desc = descriptions.find(d => d.key === descKey && d.source === descSource);
+  const descName = desc?.name || '';
+  const isAiDesc = desc?.mode === 'ai_check';
 
   // Редагування per-опис оверрайдів (поріг підтверджень/бали) для ВЖЕ завантаженого
   // опису, обраного вище. archive/fund/opys — розпарсені з descKey (формат "a|f|o").
@@ -5382,7 +5904,7 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
       ]);
       const qs = Array.isArray(q.questions) ? q.questions : [];
       setTgQuestions(qs);
-      setQuestions(prev => (descSource === 'web' ? prev : qs));
+      setQuestions(prev => (descSource === 'web' || isAiDesc ? prev : qs));
       const all = ((descs.descriptions || []) as any[]).map(d => ({
         key: d.key,
         name: `${d.name} ${d.source === 'web' ? '(веб)' : '(телеграм)'}`,
@@ -5390,9 +5912,11 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
         doneCases: Number(d.doneCases) || 0,
         totalCases: Number(d.totalCases) || 0,
         source: (d.source === 'web' ? 'web' : 'tg') as 'tg' | 'web',
+        purged: !!d.purged,
+        mode: d.mode || '',
       }));
       setDescriptions(all.sort((a, b) => a.name.localeCompare(b.name)));
-      if (descSource === 'tg' && numberColIdx >= qs.length) setNumberColIdx(qs.length > 0 ? 0 : -1);
+      if (descSource === 'tg' && !isAiDesc && numberColIdx >= qs.length) setNumberColIdx(qs.length > 0 ? 0 : -1);
     } catch (e: any) {
       setMsg('❌ ' + e.message);
     } finally {
@@ -5424,6 +5948,29 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
         setQuestions(qs);
         setNumberColIdx(qs.length > 0 ? 0 : -1);
         setWebCache({ key, submissions: Array.isArray(r.submissions) ? r.submissions : [] });
+      } catch (e: any) {
+        setMsg('❌ ' + e.message);
+      } finally {
+        setBusy(false);
+      }
+    } else if (descriptions.find(d => d.key === key && d.source === src)?.mode === 'ai_check') {
+      // ШІ-перевірка: у кожного опису власні поля, а не загальні питання бота.
+      const [a, f, o] = key.split('|');
+      setWebCache(null);
+      setQuestions([]);
+      setNumberColIdx(-1);
+      setBusy(true);
+      try {
+        const r = await tgApi.submissionsByDescription(a, f, o);
+        const qs = Array.isArray(r.questions) ? r.questions : [];
+        setQuestions(qs);
+        setNumberColIdx(qs.length > 0 ? 0 : -1);
+        setTgCache({ key, submissions: Array.isArray(r.submissions) ? r.submissions : [] });
+        const notes = [
+          r.unfinished ? `⚠ Ще не перевірено справ: ${r.unfinished}. В експорт вони не потраплять.` : '',
+          r.notCases ? `Визнано «не справою»: ${r.notCases}. В експорт не йдуть, переглянути можна у «Підготовка справ» → «Описи й ШІ-тексти».` : '',
+        ].filter(Boolean);
+        setMsg(notes.join('\n'));
       } catch (e: any) {
         setMsg('❌ ' + e.message);
       } finally {
@@ -6192,6 +6739,16 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
     a.download = `descriptor-processed-${safe}-${ts}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    // Фіксуємо вивантаження: лише такі описи можна видаляти з бази. Частковий CSV
+    // не рахується, інакше решту справ стерли б, не вивантаживши.
+    if (desc && desc.doneCases < desc.totalCases) {
+      setMsg(`CSV збережено. В описі ще не завершено справ: ${desc.totalCases - desc.doneCases}, тому вивантаженим його не позначено.`);
+    } else if (descSource === 'tg') {
+      const [archive, fund, opys] = descKey.split('|');
+      tgApi
+        .markDescriptionExported(archive, fund, opys)
+        .catch((e: any) => setMsg(`⚠️ CSV збережено, але вивантаження не зафіксовано в базі: ${e.message}`));
+    }
   };
 
   // ----- RENDER -----
@@ -6255,13 +6812,13 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
             >
               <option value="">— оберіть опис —</option>
               {descriptions.map(d => (
-                <option key={`${d.source}::${d.key}`} value={`${d.source}::${d.key}`}>
-                  {d.name} — {d.donePct}% ({d.doneCases}/{d.totalCases})
+                <option key={`${d.source}::${d.key}`} value={`${d.source}::${d.key}`} disabled={d.purged}>
+                  {d.name} — {d.purged ? `видалений (${d.totalCases} справ)` : `${d.donePct}% (${d.doneCases}/${d.totalCases})`}
                 </option>
               ))}
             </select>
           </div>
-          {descKey && (
+          {descKey && !isAiDesc && (
             <section className="border rounded p-3 bg-slate-50">
               <div className="text-sm font-medium mb-1">Налаштування опису «{descName}»</div>
               <DescriptionSettingsFields
@@ -6872,6 +7429,7 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
 };
 
 // ==================== INTEGRITY (Перевірка доброчесності) ====================
+// @deprecated Вкладку прибрано з адмінки.
 
 type IntegrityField = {
   questionIndex: number;
@@ -6976,12 +7534,6 @@ const IntegrityView: React.FC = () => {
   const [penaltyState, setPenaltyState] = useState<Record<string, string>>({});
   // Стан кнопок «Заблокувати»: tgId|caseId → 'busy' | 'done' | 'err:<msg>'
   const [banState, setBanState] = useState<Record<string, string>>({});
-  // Список заблокованих користувачів (вантажиться по кнопці) + стан кнопок «Розблокувати».
-  type BannedUser = { tgId: string; displayName: string; banReason: string; bannedAt: string; bannedBy: string; source: 'tg' | 'web' };
-  const [bannedList, setBannedList] = useState<BannedUser[] | null>(null);
-  const [bannedBusy, setBannedBusy] = useState(false);
-  const [bannedErr, setBannedErr] = useState('');
-  const [unbanState, setUnbanState] = useState<Record<string, string>>({});
 
   const refresh = async (t = threshold, resolved = includeResolved) => {
     setBusy(true);
@@ -7257,33 +7809,6 @@ const IntegrityView: React.FC = () => {
     }
   };
 
-  // Завантажити список заблокованих (легкий slim-запит).
-  const loadBanned = async () => {
-    setBannedBusy(true);
-    setBannedErr('');
-    try {
-      const r = await tgApi.bannedUsers();
-      setBannedList(r.users || []);
-    } catch (e: any) {
-      setBannedErr(e.message || 'помилка');
-    } finally {
-      setBannedBusy(false);
-    }
-  };
-
-  // Розблокувати одного користувача.
-  const unbanOne = async (tgId: string) => {
-    if (!window.confirm('Розблокувати цього користувача? Він знову зможе виконувати дії.')) return;
-    setUnbanState(s => ({ ...s, [tgId]: 'busy' }));
-    try {
-      await tgApi.integrityUnban(tgId);
-      setUnbanState(s => ({ ...s, [tgId]: 'done' }));
-      setBannedList(list => (list ? list.filter(u => u.tgId !== tgId) : list));
-    } catch (e: any) {
-      setUnbanState(s => ({ ...s, [tgId]: `err:${e.message || 'помилка'}` }));
-    }
-  };
-
   return (
     <div className="space-y-3">
       {INTEGRITY_DISABLED && (
@@ -7356,63 +7881,7 @@ const IntegrityView: React.FC = () => {
         </div>
       </div>
 
-      {/* Заблоковані користувачі — окрема легка панель (slim-запит, вантажиться по кнопці). */}
-      <div className="border rounded p-3 bg-white">
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={loadBanned}
-            disabled={bannedBusy}
-            className="px-3 py-1.5 bg-slate-700 text-white rounded text-sm flex items-center gap-1 disabled:opacity-50"
-          >
-            <RefreshCw size={14} />
-            {bannedBusy ? 'Завантаження…' : bannedList ? 'Оновити список заблокованих' : '🚫 Показати заблокованих'}
-          </button>
-          {bannedList && (
-            <span className="text-sm text-slate-600">Заблоковано: <b>{bannedList.length}</b></span>
-          )}
-        </div>
-        {bannedErr && <div className="text-sm text-rose-700 mt-2">{bannedErr}</div>}
-        {bannedList && bannedList.length === 0 && (
-          <div className="text-sm text-slate-500 mt-2">Заблокованих користувачів немає.</div>
-        )}
-        {bannedList && bannedList.length > 0 && (
-          <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2">
-            {bannedList.map(u => {
-              const ust = unbanState[u.tgId] || '';
-              const ubusy = ust === 'busy';
-              const uerr = ust.startsWith('err:');
-              return (
-                <div
-                  key={u.tgId}
-                  className="border rounded p-2 bg-slate-50 flex items-start justify-between gap-2 text-sm"
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">
-                      {u.displayName || '—'}{' '}
-                      <span className="text-xs text-slate-400">({u.source === 'web' ? 'веб' : 'TG'})</span>
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono truncate">{u.tgId}</div>
-                    {u.bannedAt && (
-                      <div className="text-xs text-slate-400">
-                        заблоковано: {new Date(u.bannedAt).toLocaleString('uk-UA')}
-                      </div>
-                    )}
-                    {u.banReason && <div className="text-xs text-slate-500">причина: {u.banReason}</div>}
-                    {uerr && <div className="text-xs text-rose-700">{ust.slice(4)}</div>}
-                  </div>
-                  <button
-                    onClick={() => unbanOne(u.tgId)}
-                    disabled={ubusy}
-                    className="px-2 py-1 text-xs rounded font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shrink-0"
-                  >
-                    {ubusy ? 'Розблокування…' : 'Розблокувати'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <BannedUsersPanel />
 
       {msg && <div className="text-sm">{msg}</div>}
 
@@ -7613,8 +8082,6 @@ const BUTTON_COLOR_OPTIONS = [
 
 // Спільний UI-блок «Кастомізація віджета» — використовується і в Create, і в Edit формах.
 const CustomizationFields: React.FC<{
-  theme: PartnerTheme;
-  setTheme: (v: PartnerTheme) => void;
   buttonColor: string;
   setButtonColor: (v: string) => void;
   buttonColorCustom: string;
@@ -7627,32 +8094,8 @@ const CustomizationFields: React.FC<{
   setPosition: (v: FloaterPosition) => void;
   verticalOffset: number;
   setVerticalOffset: (v: number) => void;
-}> = ({ theme, setTheme, buttonColor, setButtonColor, buttonColorCustom, setButtonColorCustom, buttonText, setButtonText, buttonDisplayMode, setButtonDisplayMode, position, setPosition, verticalOffset, setVerticalOffset }) => (
+}> = ({ buttonColor, setButtonColor, buttonColorCustom, setButtonColorCustom, buttonText, setButtonText, buttonDisplayMode, setButtonDisplayMode, position, setPosition, verticalOffset, setVerticalOffset }) => (
   <>
-    <div>
-      <label className="block text-xs font-medium mb-1">Тема</label>
-      <div className="flex gap-2">
-        {([
-          ['light', 'Світла'],
-          ['dark', 'Темна'],
-          ['auto', 'Адаптивна (за системою)'],
-        ] as [PartnerTheme, string][]).map(([t, label]) => (
-          <button
-            type="button"
-            key={t}
-            onClick={() => setTheme(t)}
-            className={`px-3 py-1 rounded border text-sm ${
-              theme === t ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <p className="text-xs text-slate-500 mt-1">
-        «Адаптивна» — підлаштовується під тему сайту-носія (читає background body, реагує на зміну класів/data-theme). Якщо сайт не задає кольору — використовує системну тему.
-      </p>
-    </div>
     <div>
       <label className="block text-xs font-medium mb-1">Колір кнопки</label>
       <div className="flex gap-2 flex-wrap">
@@ -7831,7 +8274,10 @@ const PartnersView: React.FC = () => {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-xl font-bold">Партнери</h2>
+        <div>
+          <h2 className="text-xl font-bold">Партнери</h2>
+          <p className="text-sm text-slate-500">На сайтах партнерів стоїть кнопка, яка веде на сайт Блукача. Зміни вигляду зʼявляються там протягом години.</p>
+        </div>
         <div className="flex gap-2 flex-wrap items-center">
           <label className="text-xs text-slate-600">З:
             <input type="date" value={from} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} className="ml-1 px-2 py-1 border rounded text-sm" />
@@ -7892,10 +8338,9 @@ const PartnersView: React.FC = () => {
             <tr>
               <th className="px-2 py-1">ID</th>
               <th className="px-2 py-1">Назва</th>
-              <th className="px-2 py-1">Префікс</th>
               <th className="px-2 py-1">Origins</th>
-              <th className="px-2 py-1" title="Сума submissions (parallel) + case_confirmations (collab) за обраний період">
-                Справ у періоді
+              <th className="px-2 py-1" title="Справи, перевірені раніше прямо на сайті партнера">
+                Справ зі старого віджета
               </th>
               <th className="px-2 py-1">Статус</th>
               <th className="px-2 py-1">Створено</th>
@@ -7904,14 +8349,13 @@ const PartnersView: React.FC = () => {
           </thead>
           <tbody>
             {partners.length === 0 && (
-              <tr><td colSpan={8} className="px-2 py-4 text-center text-slate-500">Партнерів ще немає</td></tr>
+              <tr><td colSpan={7} className="px-2 py-4 text-center text-slate-500">Партнерів ще немає</td></tr>
             )}
             {partners.map(p => (
               <React.Fragment key={p.partnerId}>
                 <tr className="border-b">
                   <td className="px-2 py-2 font-mono text-xs">{p.partnerId}</td>
                   <td className="px-2 py-2">{p.name}</td>
-                  <td className="px-2 py-2">{p.nicknamePrefix}</td>
                   <td className="px-2 py-2 text-xs">
                     {p.allowedOrigins.map(o => <div key={o}>{o}</div>)}
                   </td>
@@ -7949,7 +8393,7 @@ const PartnersView: React.FC = () => {
                 </tr>
                 {editingId === p.partnerId && (
                   <tr className="bg-slate-50 border-b">
-                    <td colSpan={8} className="px-4 py-4">
+                    <td colSpan={7} className="px-4 py-4">
                       <EditPartnerForm
                         partner={p}
                         onSaved={() => { setEditingId(null); load(); }}
@@ -7973,9 +8417,8 @@ const CreatePartnerForm: React.FC<{
 }> = ({ onCreated, onCancel }) => {
   const [partnerId, setPartnerId] = useState('');
   const [name, setName] = useState('');
-  const [nicknamePrefix, setNicknamePrefix] = useState('');
   const [origins, setOrigins] = useState('');
-  const [theme, setTheme] = useState<PartnerTheme>('light');
+  const [theme] = useState<PartnerTheme>('light');
   const [buttonColor, setButtonColor] = useState('purple');
   const [buttonColorCustom, setButtonColorCustom] = useState('');
   const [buttonText, setButtonText] = useState('');
@@ -7992,7 +8435,7 @@ const CreatePartnerForm: React.FC<{
       const r = await tgApi.createPartner({
         partnerId: partnerId.trim(),
         name: name.trim(),
-        nicknamePrefix: nicknamePrefix.trim(),
+        nicknamePrefix: name.trim(), // @deprecated ніки старого віджета; поле обовʼязкове в API
         allowedOrigins: origins.split('\n').map(s => s.trim()).filter(Boolean),
         customization: {
           theme,
@@ -8034,18 +8477,6 @@ const CreatePartnerForm: React.FC<{
         />
       </div>
       <div>
-        <label className="block text-xs font-medium mb-1">
-          Префікс анонімного nickname (буде «{nicknamePrefix || 'Префікс'}-XXXX»)
-        </label>
-        <input
-          value={nicknamePrefix}
-          onChange={e => setNicknamePrefix(e.target.value)}
-          className="w-full px-2 py-1 border rounded text-sm"
-          placeholder="Архіум"
-          required
-        />
-      </div>
-      <div>
         <label className="block text-xs font-medium mb-1">Allowed origins (по одному на рядок, точний рядок)</label>
         <textarea
           value={origins}
@@ -8056,10 +8487,8 @@ const CreatePartnerForm: React.FC<{
         />
       </div>
       <hr className="border-slate-200" />
-      <h4 className="text-sm font-semibold">Кастомізація віджета</h4>
+      <h4 className="text-sm font-semibold">Вигляд кнопки</h4>
       <CustomizationFields
-        theme={theme}
-        setTheme={setTheme}
         buttonColor={buttonColor}
         setButtonColor={setButtonColor}
         buttonColorCustom={buttonColorCustom}
@@ -8093,9 +8522,8 @@ const EditPartnerForm: React.FC<{
   onCancel: () => void;
 }> = ({ partner, onSaved, onCancel }) => {
   const [name, setName] = useState(partner.name);
-  const [nicknamePrefix, setNicknamePrefix] = useState(partner.nicknamePrefix);
   const [origins, setOrigins] = useState(partner.allowedOrigins.join('\n'));
-  const [theme, setTheme] = useState<PartnerTheme>((partner.customization?.theme as PartnerTheme) || 'light');
+  const [theme] = useState<PartnerTheme>((partner.customization?.theme as PartnerTheme) || 'light');
   const [buttonColor, setButtonColor] = useState(partner.customization?.buttonColor || 'purple');
   const [buttonColorCustom, setButtonColorCustom] = useState(partner.customization?.buttonColorCustom || '');
   const [buttonText, setButtonText] = useState(partner.customization?.buttonText || '');
@@ -8111,7 +8539,6 @@ const EditPartnerForm: React.FC<{
     try {
       await tgApi.updatePartner(partner.partnerId, {
         name: name.trim(),
-        nicknamePrefix: nicknamePrefix.trim(),
         allowedOrigins: origins.split('\n').map(s => s.trim()).filter(Boolean),
         customization: {
           theme,
@@ -8143,20 +8570,6 @@ const EditPartnerForm: React.FC<{
         />
       </div>
       <div>
-        <label className="block text-xs font-medium mb-1">
-          Префікс анонімного nickname (буде «{nicknamePrefix || 'Префікс'}-XXXX»)
-        </label>
-        <input
-          value={nicknamePrefix}
-          onChange={e => setNicknamePrefix(e.target.value)}
-          className="w-full px-2 py-1 border rounded text-sm bg-white"
-          required
-        />
-        <p className="text-xs text-slate-500 mt-1">
-          Зміна вплине тільки на нових юзерів. Існуючі нікнейми залишаться як були.
-        </p>
-      </div>
-      <div>
         <label className="block text-xs font-medium mb-1">Allowed origins (по одному на рядок, точний рядок)</label>
         <textarea
           value={origins}
@@ -8170,10 +8583,8 @@ const EditPartnerForm: React.FC<{
         </p>
       </div>
       <hr className="border-slate-200" />
-      <h4 className="text-sm font-semibold">Кастомізація віджета</h4>
+      <h4 className="text-sm font-semibold">Вигляд кнопки</h4>
       <CustomizationFields
-        theme={theme}
-        setTheme={setTheme}
         buttonColor={buttonColor}
         setButtonColor={setButtonColor}
         buttonColorCustom={buttonColorCustom}
@@ -8201,6 +8612,7 @@ const EditPartnerForm: React.FC<{
 };
 
 // ==================== PUZZLE VIEW (Описовий пазл) ====================
+// @deprecated Вкладку прибрано з адмінки.
 
 function puzzleTodayKyiv(): string {
   return new Intl.DateTimeFormat('en-CA', {

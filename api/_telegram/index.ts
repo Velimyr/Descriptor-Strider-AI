@@ -157,7 +157,8 @@ async function runCleanup(res: express.Response) {
     if (age > ttlMs) {
       await deleteSession(s.tgId);
       // Звільняємо collab-лок + фіксуємо «пропущено», щоб ту саму справу не показати знову.
-      if (s.caseId) {
+      // ШІ-справу пропущеною не вважаємо: людина її не відхиляла, а блокування вже минуло.
+      if (s.caseId && s.mode !== 'ai_check') {
         try {
           const cse = await getCase(s.caseId);
           if (cse?.mode === 'collaborative' && cse.lockedByTgId === s.tgId) {
@@ -251,6 +252,12 @@ async function hofIsInRecentTop3(tgId: string): Promise<boolean> {
   return tgIds.has(tgId);
 }
 
+// @deprecated «Працівники місяця» прибрано; публічно роздавати фото більше нікому.
+router.use('/hof', (_req, res, next) => {
+  if (telegramBotConfig.legacyGamification) return next();
+  res.status(410).json({ error: 'retired' });
+});
+
 router.get('/hof', async (req, res) => {
   const monthQ = String(req.query.month || '').trim();
   const month = /^\d{4}-\d{2}$/.test(monthQ) ? monthQ : previousMonthHof(kyivMonthForHof());
@@ -341,8 +348,16 @@ router.get('/cron/group-tick', async (req, res) => {
     if (kyivHour >= 10 && kyivHour <= 12) {
       actions.push({ kind: 'morning', ...(await announceMorningTop()) });
     }
-    if (kyivHour >= 21 && kyivHour <= 23) {
+    if (telegramBotConfig.legacyGamification && kyivHour >= 21 && kyivHour <= 23) {
       actions.push({ kind: 'evening', ...(await announceEveningPuzzle()) });
+    }
+    // Особисті підсумки перемоги над поганцем, які не встигли піти одразу.
+    try {
+      const { sendVictoryNotices } = await import('./villain.js');
+      const sent = await sendVictoryNotices(15_000);
+      if (sent) actions.push({ kind: 'victory', sent });
+    } catch (e: any) {
+      actions.push({ kind: 'victory', error: e?.message || 'failed' });
     }
     // Домелюємо активну адмін-розсилку (хвіст великих кампаній між тіками).
     try {
@@ -771,11 +786,25 @@ router.post('/admin/bot-host', async (req, res) => {
   }
 });
 
+// Текст ШІ, який іде разом зі справою. null — справу заливають без тексту.
+function aiTextOf(v: any) {
+  if (!v || !Array.isArray(v.answers)) return null;
+  const answers = v.answers.map((a: any) => String(a ?? ''));
+  if (!answers.some(Boolean)) return null;
+  const box = Array.isArray(v.box) ? v.box.map(Number) : [];
+  return {
+    answers,
+    page: Number.isInteger(v.page) ? (v.page as number) : null,
+    box: box.length === 4 && box.every(Number.isFinite) ? box : null,
+    link: v.link === 'weak' ? ('weak' as const) : ('manual' as const),
+  };
+}
+
 // Завантаження картинки в канал. Приймає base64 PNG/JPEG.
 router.post('/admin/upload-case', async (req, res) => {
   const {
-    imageBase64, sourcePdf, page, bbox, archive, fund, opys, mode,
-    targetSubmissions, pointsRecognition, pointsVerification, difficulty,
+    imageBase64, sourcePdf, page, bbox, archive, fund, opys, mode, ord,
+    targetSubmissions, pointsRecognition, pointsVerification, difficulty, aiText,
   } = req.body || {};
   if (!imageBase64) return res.status(400).json({ error: 'imageBase64 required' });
   // Архів/Фонд/Опис ідентифікують опис — без них результати не мають сенсу.
@@ -794,6 +823,25 @@ router.post('/admin/upload-case', async (req, res) => {
     const photoArr = result?.photo || [];
     const fileId = photoArr.length ? photoArr[photoArr.length - 1].file_id : '';
     const caseId = (globalThis.crypto?.randomUUID?.() || `c_${Date.now()}_${Math.random().toString(36).slice(2)}`).replace(/-/g, '');
+
+    if (mode === 'ai_check') {
+      const { addAiCase } = await import('../_core/aiDescriptions.js');
+      await addAiCase(
+        { archive: String(archive).trim(), fund: String(fund).trim(), opys: String(opys).trim() },
+        {
+          caseId,
+          tgFileId: fileId,
+          tgChatId: String(channelId),
+          tgMessageId: String(result?.message_id || ''),
+          sourcePdf: sourcePdf || '',
+          page: String(page || ''),
+          bbox: bbox ? JSON.stringify(bbox) : '',
+          ord: Number.isFinite(Number(ord)) ? Math.round(Number(ord)) : 0,
+          text: aiTextOf(aiText),
+        }
+      );
+      return res.json({ ok: true, caseId, fileId, messageId: result?.message_id });
+    }
 
     await appendCases([
       {
@@ -882,8 +930,8 @@ router.post('/admin/replace-case-image', async (req, res) => {
   const channelId = process.env[telegramBotConfig.tg.channelIdEnv];
   if (!channelId) return res.status(400).json({ error: `Missing ${telegramBotConfig.tg.channelIdEnv}` });
   try {
-    const { getCase, replaceCaseImage } = await import('./storage.js');
-    if (!(await getCase(String(caseId)))) return res.status(404).json({ error: 'Справу не знайдено' });
+    const { getCaseFileId, replaceCaseImage } = await import('./storage.js');
+    if ((await getCaseFileId(String(caseId))) === null) return res.status(404).json({ error: 'Справу не знайдено' });
     const result = await sendPhotoByBuffer(channelId, Buffer.from(imageBase64, 'base64'), 'case.jpg');
     const photoArr = result?.photo || [];
     const fileId = photoArr.length ? photoArr[photoArr.length - 1].file_id : '';
@@ -1017,14 +1065,14 @@ router.get('/admin/descriptions', async (req, res) => {
   const sourceRaw = String(req.query.source || 'all');
   const source = (sourceRaw === 'tg' || sourceRaw === 'web') ? sourceRaw : 'all';
   try {
-    const { getDescriptionProgressViaRpc } = await import('./storage.js');
-    const target = telegramBotConfig.cases.targetSubmissions;
+    // Реєстр, а не прогрес для учасників: адмін має бачити й приховані описи.
+    const { getDescriptionRegistry } = await import('../_core/descriptions.js');
 
     const wantTg = source === 'all' || source === 'tg';
     const wantWeb = source === 'all' || source === 'web';
 
     const [tgRows, webRows] = await Promise.all([
-      wantTg ? getDescriptionProgressViaRpc(target) : Promise.resolve([]),
+      wantTg ? getDescriptionRegistry() : Promise.resolve([]),
       wantWeb
         ? import('../_core/verifCases.js')
             .then(m => m.getVerifDescriptions())
@@ -1035,16 +1083,16 @@ router.get('/admin/descriptions', async (req, res) => {
         : Promise.resolve([]),
     ]);
 
-    const tgDescriptions = tgRows.map(d => ({
+    const tgDescriptions = tgRows.filter(d => d.totalCases > 0).map(d => ({
       key: `${d.archive}|${d.fund}|${d.opys}`,
       name: `${d.archive} ${d.fund}-${d.opys}`,
-      earliestCreatedAt: d.earliestCreatedAt || '',
+      earliestCreatedAt: d.createdAt || '',
       totalCases: d.totalCases,
-      doneCases: d.doneCases,
-      donePct: d.totalCases > 0
-        ? Math.round((d.doneCases / d.totalCases) * 1000) / 10
-        : 0,
+      doneCases: d.totalCases - d.openCases,
+      donePct: Math.round(((d.totalCases - d.openCases) / d.totalCases) * 1000) / 10,
       source: 'telegram' as const,
+      mode: d.mode,
+      purged: d.liveCases === 0,
     }));
     const webDescriptions = (webRows as any[]).map(d => ({
       ...d,
@@ -1052,6 +1100,259 @@ router.get('/admin/descriptions', async (req, res) => {
       source: 'web' as const,
     }));
     res.json({ descriptions: [...tgDescriptions, ...webDescriptions] });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ----------- Описи в базі: вивантаження, копія, видалення -----------
+// Логіка — api/_core/descriptions.ts. Видаляти може лише суперадмін.
+router.get('/admin/description-registry', async (_req, res) => {
+  try {
+    const { getDescriptionRegistry } = await import('../_core/descriptions.js');
+    res.json({ descriptions: await getDescriptionRegistry() });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ----------- ШІ-перевірка: підготовка, увімкнення, тексти, зв'язки -----------
+// Логіка — api/_core/aiDescriptions.ts і SQL. Помилки SQL-функцій перекладаємо тут.
+const AI_ERRORS: Record<string, string> = {
+  other_mode: 'В описі вже є справи іншого режиму. Змішувати їх не можна: бали й експорт у них різні.',
+  no_cases: 'В описі немає нарізаних справ.',
+  no_texts: 'В описі немає ШІ-текстів. Спершу завантажте їх.',
+  no_fields: 'Не вибрано жодного поля, за яке нараховуються бали.',
+  not_found: 'Опис не знайдено.',
+  purged: 'Опис уже видалено з бази.',
+  has_checks: 'Опис уже перевіряють, тому змінити це не можна: бали рахувалися б по-різному.',
+  enabled: 'Спершу вимкніть опис.',
+  text_busy: 'Цей текст належить справі, яку вже перевіряють.',
+  defeated: 'Цього поганця вже переможено.',
+  low_hp: 'Стільки шкоди поганцю вже завдано. Вкажіть більше здоров’я.',
+  has_active: 'Спершу треба перемогти нинішнього поганця.',
+  not_queued: 'Прибрати можна лише поганця, який ще в черзі.',
+  in_rewards: 'Цей бонус є в нагородах. Спершу приберіть його звідти.',
+};
+
+// Спільна обгортка: { ok:false, error } від SQL → 409 з поясненням.
+const aiRoute =
+  (fn: (req: express.Request) => Promise<any>): express.RequestHandler =>
+  async (req, res) => {
+    try {
+      const r = await fn(req);
+      if (r?.ok === false) return res.status(409).json({ error: AI_ERRORS[r.error] || r.error });
+      res.json(r);
+    } catch (e: any) {
+      res.status(e?.status || 500).json({ error: e?.message || 'internal' });
+    }
+  };
+
+const badRequest = (message: string) => Object.assign(new Error(message), { status: 400 });
+
+function descKeyOf(src: any) {
+  const pick = (k: string) => String(src?.[k] || '').trim();
+  const d = { archive: pick('archive'), fund: pick('fund'), opys: pick('opys') };
+  if (!d.archive || !d.fund || !d.opys) throw badRequest('archive/fund/opys required');
+  return d;
+}
+
+function idOf(v: any): number {
+  const id = Number(v);
+  if (!Number.isInteger(id) || id <= 0) throw badRequest('id required');
+  return id;
+}
+
+function neededOf(v: any): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 10) throw badRequest('Кількість перевірок має бути від 1 до 10');
+  return n;
+}
+
+router.post('/admin/description-prepare', aiRoute(async req => {
+  const { prepareDescription } = await import('../_core/aiDescriptions.js');
+  const mode = req.body?.mode;
+  if (!['ai_check', 'parallel', 'collaborative'].includes(mode)) throw badRequest('mode required');
+  return prepareDescription(descKeyOf(req.body), mode, neededOf(req.body?.neededChecks));
+}));
+
+router.post('/admin/description-toggle', aiRoute(async req => {
+  const { toggleDescription } = await import('../_core/aiDescriptions.js');
+  const r = await toggleDescription(descKeyOf(req.body), req.body?.on === true);
+  _adminCache.delete('overview');
+  return r;
+}));
+
+router.get('/admin/ai-description/:id', aiRoute(async req => {
+  const { getAiDescription } = await import('../_core/aiDescriptions.js');
+  return (await getAiDescription(idOf(req.params.id))) || { ok: false, error: 'not_found' };
+}));
+
+router.get('/admin/ai-texts/:id', aiRoute(async req => {
+  const { getAiTextsPage } = await import('../_core/aiDescriptions.js');
+  return getAiTextsPage(idOf(req.params.id), Number(req.query.after) || 0);
+}));
+
+router.post('/admin/ai-texts/:id', aiRoute(async req => {
+  const { insertAiTexts } = await import('../_core/aiDescriptions.js');
+  const raw = req.body?.texts;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 1000) throw badRequest('texts: 1..1000');
+  const texts = raw.map((t: any) => {
+    const box = Array.isArray(t?.box) ? t.box.map(Number) : null;
+    const page = t?.page === null || t?.page === undefined ? null : Number(t.page);
+    return {
+      source: String(t?.source || ''),
+      page: Number.isInteger(page) ? page : null,
+      box: box && box.length === 4 && box.every(Number.isFinite) ? box : null,
+      ord: Number(t?.ord) || 0,
+      answers: (Array.isArray(t?.answers) ? t.answers : []).map((a: any) => String(a ?? '')),
+    };
+  });
+  return { ok: true, inserted: await insertAiTexts(idOf(req.params.id), texts) };
+}));
+
+router.post('/admin/ai-texts-clear', aiRoute(async req => {
+  const { clearAiTexts } = await import('../_core/aiDescriptions.js');
+  return clearAiTexts(idOf(req.body?.id));
+}));
+
+router.post('/admin/ai-links', aiRoute(async req => {
+  const { saveAiLinks } = await import('../_core/aiDescriptions.js');
+  const pairs = req.body?.pairs;
+  if (!Array.isArray(pairs) || pairs.length > 5000) throw badRequest('pairs: 0..5000');
+  return saveAiLinks(
+    idOf(req.body?.id),
+    pairs.map((p: any) => ({
+      c: String(p?.c || ''),
+      t: p?.t === null || p?.t === undefined ? null : idOf(p.t),
+      k: String(p?.k || 'manual'),
+    })),
+    req.body?.reset === true
+  );
+}));
+
+router.post('/admin/ai-settings', aiRoute(async req => {
+  const { saveAiSettings } = await import('../_core/aiDescriptions.js');
+  const { id, neededChecks, questions, scoredFields } = req.body || {};
+  const qs = Array.isArray(questions)
+    ? questions.map((q: any) => ({ label: String(q?.label || ''), role: String(q?.role || 'none') }))
+    : null;
+  const scored = Array.isArray(scoredFields) ? scoredFields.map(Number).filter(n => Number.isInteger(n) && n >= 0) : null;
+  return saveAiSettings(idOf(id), { neededChecks: neededOf(neededChecks), questions: qs, scoredFields: scored });
+}));
+
+// ----------- Архівні поганці й бонуси -----------
+const textOf = (v: any, max: number) => String(v ?? '').trim().slice(0, max);
+// null, якщо поле порожнє; інакше ціле число від 1.
+function countOf(v: any, name: string): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 1_000_000) throw badRequest(`${name}: потрібне ціле число від 1`);
+  return n;
+}
+
+router.get('/admin/villains', aiRoute(async () => {
+  const { getVillainAdmin } = await import('../_core/villains.js');
+  const { imagePath } = await import('../_core/siteAuth.js');
+  const r = await getVillainAdmin();
+  return { ...r, villains: r.villains.map((v: any) => ({ ...v, photo_url: imagePath(v.photo) })) };
+}));
+
+router.post('/admin/villains', aiRoute(async req => {
+  const { saveVillain } = await import('../_core/villains.js');
+  const b = req.body || {};
+  const name = textOf(b.name, 60);
+  if (!name) throw badRequest('Вкажіть ім’я поганця');
+  const maxHp = countOf(b.max_hp, 'Здоров’я');
+  if (!maxHp) throw badRequest('Вкажіть здоров’я поганця');
+  const rewards = (Array.isArray(b.rewards) ? b.rewards : []).slice(0, 50).map((r: any) => {
+    const from = countOf(r?.from, 'Місце') || 1;
+    const to = countOf(r?.to, 'Місце');
+    if (to !== null && to < from) throw badRequest(`Нагороди: місця ${from}–${to} вказано навпаки`);
+    return { from, to, bonus_id: idOf(r?.bonus_id) };
+  });
+  return saveVillain({
+    id: b.id ? idOf(b.id) : null, name, description: textOf(b.description, 700),
+    photo: textOf(b.photo, 300), max_hp: maxHp, rewards,
+  });
+}));
+
+router.post('/admin/villain-photo', aiRoute(async req => {
+  const channelId = process.env[telegramBotConfig.tg.channelIdEnv];
+  if (!channelId) throw badRequest(`Missing ${telegramBotConfig.tg.channelIdEnv}`);
+  if (!req.body?.imageBase64) throw badRequest('imageBase64 required');
+  const result = await sendPhotoByBuffer(channelId, Buffer.from(req.body.imageBase64, 'base64'), 'villain.jpg');
+  const photo = result?.photo?.at(-1)?.file_id;
+  if (!photo) throw new Error('Telegram не прийняв фото');
+  const { imagePath } = await import('../_core/siteAuth.js');
+  return { photo, photo_url: imagePath(photo) };
+}));
+
+router.post('/admin/villain-start', aiRoute(async req =>
+  (await import('../_core/villains.js')).startVillain(idOf(req.body?.id))));
+router.post('/admin/villain-order', aiRoute(async req =>
+  (await import('../_core/villains.js')).orderVillains((Array.isArray(req.body?.ids) ? req.body.ids : []).map(idOf))));
+router.post('/admin/villain-delete', aiRoute(async req =>
+  (await import('../_core/villains.js')).deleteVillain(idOf(req.body?.id))));
+
+router.post('/admin/bonus', aiRoute(async req => {
+  const { saveBonus } = await import('../_core/villains.js');
+  const { BONUS_KINDS } = await import('../../src/lib/villains.js');
+  const b = req.body || {};
+  const kind = BONUS_KINDS[b.kind as keyof typeof BONUS_KINDS];
+  const name = textOf(b.name, 60);
+  if (!kind) throw badRequest('Невідомий вид бонусу');
+  if (!name) throw badRequest('Вкажіть назву бонусу');
+  const power = kind.power ? Number(b.power) : null;
+  if (power !== null && (!Number.isFinite(power) || power < 1 || power > (kind.multiplier ? 2 : 1000))) {
+    throw badRequest(kind.multiplier ? 'Множник має бути від 1 до 2' : `${kind.power}: число від 1 до 1000`);
+  }
+  return saveBonus({
+    id: b.id ? idOf(b.id) : null, kind: b.kind, name, description: textOf(b.description, 300), power,
+    charges: countOf(b.charges, 'Заряди'), hours: countOf(b.hours, 'Години'), enabled: b.enabled !== false,
+  });
+}));
+router.post('/admin/bonus-delete', aiRoute(async req =>
+  (await import('../_core/villains.js')).deleteBonus(idOf(req.body?.id))));
+
+router.post('/admin/description-exported', async (req, res) => {
+  const { archive, fund, opys } = req.body || {};
+  if (!archive || !fund || !opys) return res.status(400).json({ error: 'archive/fund/opys required' });
+  try {
+    const { markDescriptionExported } = await import('../_core/descriptions.js');
+    await markDescriptionExported(String(archive), String(fund), String(opys));
+    res.json({ ok: true });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.get('/admin/description-backup', async (req, res) => {
+  const { archive, fund, opys, after } = req.query as Record<string, string>;
+  if (!archive || !fund || !opys) return res.status(400).json({ error: 'archive/fund/opys required' });
+  try {
+    const { getDescriptionBackupPage } = await import('../_core/descriptions.js');
+    res.json(await getDescriptionBackupPage(archive, fund, opys, after || ''));
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post('/admin/description-purge', async (req, res) => {
+  if (!req.admin?.isSuper) return res.status(403).json({ error: 'Видаляти описи може лише суперадмін' });
+  const { archive, fund, opys } = req.body || {};
+  if (!archive || !fund || !opys) return res.status(400).json({ error: 'archive/fund/opys required' });
+  try {
+    const { purgeDescriptionBatch } = await import('../_core/descriptions.js');
+    const r = await purgeDescriptionBatch(String(archive), String(fund), String(opys));
+    if (!r.ok) {
+      return res.status(409).json({
+        error: r.error === 'not_done' ? 'В описі є незавершені справи' : 'Опис не позначено як вивантажений',
+      });
+    }
+    _adminCache.delete('overview');
+    res.json(r);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
@@ -1209,6 +1510,9 @@ router.get('/admin/submissions-by-description', async (req, res) => {
     return res.status(400).json({ error: 'archive, fund, opys required' });
   }
   try {
+    const { findDescription, getAiSubmissions } = await import('../_core/aiDescriptions.js');
+    const reg = await findDescription({ archive, fund, opys });
+    if (reg?.mode === 'ai_check') return res.json({ ok: true, ...(await getAiSubmissions(reg)) });
     const {
       getSubmissionsByDescription,
       getCollabCasesByDescription,
@@ -1943,7 +2247,9 @@ router.get('/admin/overview', async (req, res) => {
   }
   const target = telegramBotConfig.cases.targetSubmissions;
   const { getCompactUsersForOverview, getDescriptionProgressViaRpc } = await import('./storage.js');
-  const [compactUsers, tgDescRaw] = await Promise.all([
+  const { getPurgedKeys } = await import('../_core/descriptions.js');
+  const [purged, compactUsers, tgDescRaw] = await Promise.all([
+    getPurgedKeys(),
     getCompactUsersForOverview(),
     getDescriptionProgressViaRpc(target),
   ]);
@@ -1955,6 +2261,7 @@ router.get('/admin/overview', async (req, res) => {
     doneCases: d.doneCases,
     donePct: d.totalCases > 0 ? Math.round((d.doneCases / d.totalCases) * 1000) / 10 : 0,
     source: 'telegram' as const,
+    purged: purged.has(`${d.archive}|${d.fund}|${d.opys}`),
   }));
   // Веб-описи (окремі таблиці) — тегаємо source='web'.
   let webDescriptions: any[] = [];

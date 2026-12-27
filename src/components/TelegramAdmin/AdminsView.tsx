@@ -5,7 +5,7 @@
 // скиданні) — тут його показуємо в жовтій плашці, далі відновити неможливо.
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, Trash2, KeyRound, Plus, AlertTriangle } from 'lucide-react';
-import { ADMIN_SCOPES, ADMIN_SCOPE_LABELS, AdminScope } from '../../telegram-bot/adminScopes';
+import { VISIBLE_ADMIN_SCOPES, ADMIN_SCOPE_LABELS, AdminScope } from '../../telegram-bot/adminScopes';
 import { AdminRow, tgApi } from '../../services/telegramApi';
 import { useAdminAuth } from './adminAuth';
 
@@ -200,7 +200,7 @@ export const AdminsView: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-              {ADMIN_SCOPES.map(s => (
+              {VISIBLE_ADMIN_SCOPES.map(s => (
                 <label
                   key={s}
                   className={`flex items-center gap-1.5 text-sm ${
@@ -279,7 +279,7 @@ const CreateAdminForm: React.FC<{
 
       {!isSuper && (
         <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-          {ADMIN_SCOPES.map(s => (
+          {VISIBLE_ADMIN_SCOPES.map(s => (
             <label key={s} className="flex items-center gap-1.5 text-sm">
               <input
                 type="checkbox"

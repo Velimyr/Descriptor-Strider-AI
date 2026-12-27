@@ -7,6 +7,7 @@ import "./_core/keepAlive.js";
 import telegramRouter from "./_telegram/index.js";
 import publicRouter from "./_public/index.js";
 import verifRouter from "./_verif/index.js";
+import siteRouter from "./_site/index.js";
 
 dotenv.config({
   path: [
@@ -70,6 +71,10 @@ app.use('/api/telegram', telegramRouter);
 // Авторизація через X-Partner-Key + (для більшості) Authorization: Bearer <session>.
 app.use('/api/public/v1', publicRouter);
 
+// Сайт: вхід через бота, ШІ-перевірка, бали, рейтинг.
+app.use('/api/site', siteRouter);
+
+// @deprecated Стара веб-перевірка (входу в неї більше немає, див. api/_verif/index.ts).
 // Першосторонній API сайту перевірки справ. Сесія через Bearer-токен (без партнер-ключа).
 app.use('/api/verif', verifRouter);
 

@@ -43,10 +43,23 @@ const ADMIN_ROUTES: Array<[RegExp, AdminScope[]]> = [
   // Підготовка справ
   [/^\/(upload-case|upload-verif-case|detect-bboxes|description-upload-status)$/, ['cases']],
   [/^\/(case-images-audit|replace-case-image)$/, ['cases']],
-  [/^\/case-image\/[^/]+$/, ['cases']],
+  [/^\/case-image\/[^/]+$/, ['cases', 'process']],
   [/^\/description-settings$/, ['cases', 'process']],
   [/^\/verif-descriptions$/, ['cases', 'process']],
   [/^\/descriptions$/, ['process']],
+  // Видалення додатково вимагає суперадміна (перевірка в самому хендлері).
+  [/^\/description-(exported|backup|purge)$/, ['process']],
+  [/^\/description-registry$/, ['cases', 'process']],
+
+  // ШІ-перевірка: заливка, тексти, зв'язки, увімкнення опису
+  [/^\/description-(prepare|toggle)$/, ['cases']],
+  [/^\/ai-(description|texts)\/\d+$/, ['cases']],
+  [/^\/ai-(texts-clear|links|settings)$/, ['cases']],
+
+  // Архівні поганці й бонуси
+  [/^\/villains$/, ['villains']],
+  [/^\/villain-(photo|start|order|delete)$/, ['villains']],
+  [/^\/bonus(-delete)?$/, ['villains']],
 
   // Результати / експорт опису
   [/^\/results$/, ['results']],
@@ -66,17 +79,19 @@ const ADMIN_ROUTES: Array<[RegExp, AdminScope[]]> = [
   [/^\/daily-activity$/, ['chart']],
 
   // Доброчесність
-  [/^\/(integrity|penalize|banned-users)$/, ['integrity']],
+  [/^\/(integrity|penalize)$/, ['integrity']],
+  // Список заблокованих показуємо в «Огляді».
+  [/^\/banned-users$/, ['integrity', 'overview']],
   [/^\/integrity\/(dismiss|reopen)$/, ['integrity']],
   // Блокування доступне і з картки користувача в «Огляді».
   [/^\/integrity\/(ban|unban)$/, ['integrity', 'overview']],
 
-  // Партнери / Пазл / Розсилки
+  // Партнери / Пазл (@deprecated) / Розсилки
   [/^\/partners(\/[^/]+)?$/, ['partners']],
   [/^\/puzzles?(\/[^/]+)?$/, ['puzzle']],
   [/^\/broadcasts?(\/[^/]+)?(\/(drain|cancel))?$/, ['broadcast']],
 
-  // Шоу
+  // @deprecated Шоу
   [/^\/(quiz|standup)\/[^/]+$/, ['quiz']],
 
   // Модератори

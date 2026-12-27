@@ -19,7 +19,10 @@ export async function tg(method: string, payload: any = {}): Promise<any> {
   } catch (e: any) {
     const data = e?.response?.data;
     console.error(`Telegram API ${method} failed:`, data || e.message);
-    throw new Error(`tg(${method}): ${data?.description || e.message}`);
+    // code — код помилки Telegram; немає його, якщо відповідь узагалі не дійшла.
+    throw Object.assign(new Error(`tg(${method}): ${data?.description || e.message}`), {
+      code: data?.error_code as number | undefined,
+    });
   }
 }
 
@@ -39,6 +42,30 @@ export async function sendPhotoByFileId(
 ): Promise<any> {
   return tg('sendPhoto', { chat_id: chatId, photo: fileId, caption, parse_mode: 'HTML', ...extra });
 }
+
+// Картка з таблицею (rich message). Кольори бере сам Telegram: світла чи темна тема —
+// така, як у людини в застосунку. false — Telegram її не прийняв, потрібен простий вигляд.
+export async function sendRich(
+  chatId: number | string, html: string, photo?: string, reply_markup?: any
+): Promise<boolean> {
+  try {
+    await tg('sendRichMessage', {
+      chat_id: chatId,
+      rich_message: {
+        html,
+        ...(photo ? { media: [{ id: 'photo', media: { type: 'photo', media: photo } }] } : {}),
+        skip_entity_detection: true,
+      },
+      reply_markup,
+    });
+    return true;
+  } catch (e: any) {
+    // Без коду відповіді (таймаут) картка могла дійти — другу не шлемо.
+    if (e?.code !== 400 && e?.code !== 404) throw e;
+    return false;
+  }
+}
+export const RICH_PHOTO = '<img src="tg://photo?id=photo"/>';
 
 // Telegram дозволяє ~1 повідомлення/сек у канал. Тримаємо мін. інтервал щоб
 // не ловити 429. Цей лічильник живе в межах "теплого" Vercel-інстансу.

@@ -9,6 +9,7 @@ export const ADMIN_SCOPES = [
   'setup',
   'questions',
   'cases',
+  'villains',
   'results',
   'process',
   'overview',
@@ -23,11 +24,20 @@ export const ADMIN_SCOPES = [
 
 export type AdminScope = typeof ADMIN_SCOPES[number];
 
+// @deprecated Розділи, прибрані з адмінки. Самі скоупи лишаються, бо їх знають
+// adminGuard і вже збережені права модераторів, але у списку прав їх не показуємо.
+export const RETIRED_ADMIN_SCOPES = ['integrity', 'puzzle', 'quiz'] as const;
+export type RetiredAdminScope = typeof RETIRED_ADMIN_SCOPES[number];
+export const VISIBLE_ADMIN_SCOPES: AdminScope[] = ADMIN_SCOPES.filter(
+  s => !(RETIRED_ADMIN_SCOPES as readonly string[]).includes(s)
+);
+
 // Підписи для UI (список прав у вкладці «Модератори» і назви вкладок).
 export const ADMIN_SCOPE_LABELS: Record<AdminScope, string> = {
   setup: 'Налаштування',
   questions: 'Питання',
   cases: 'Підготовка справ',
+  villains: 'Поганці',
   results: 'Результати',
   process: 'Експортувати опис',
   overview: 'Огляд',

@@ -111,7 +111,28 @@ import {
   KeywordValidationError,
 } from './keywords.js';
 
+import {
+  aiRulesText,
+  dispatchAiCase,
+  handleAiCallback,
+  handleAiText,
+  pendingLine,
+  skipAiCase,
+} from './aiCheck.js';
+import { handleVillainCallback, sendVillain } from './villain.js';
+import { getMarks } from '../_core/villains.js';
+import { getAiMy } from '../_core/aiDescriptions.js';
+import { getProgress } from '../_core/progress.js';
+import { siteUrl } from './botHost.js';
+
 const T = telegramBotConfig.texts;
+// Стара гейміфікація (бейджі, марафони, пазл, вікторина, стендап, фільтр і складні
+// справи). false — розділів немає; код під цим прапорцем @deprecated.
+const LEGACY = telegramBotConfig.legacyGamification;
+
+// Кнопки прибраних розділів, які ще висять у старих повідомленнях.
+const RETIRED_CALLBACK =
+  /^(fun:|su:|badges$|badge:|puzzle(:|$)|help:badges$|settings:(casefilter$|cf:|hard$|sh:))/;
 
 // --------- helpers ---------
 
@@ -200,16 +221,16 @@ function helpMenuKeyboard(): any {
     inline_keyboard: [
       [{ text: 'ℹ Про що цей бот', callback_data: 'help:about' }],
       [{ text: '📑 З чого складається опис', callback_data: 'help:descstruct' }],
-      [{ text: '📝 Як відповідати на справу', callback_data: 'help:howto' }],
-      [{ text: '🏆 Бали і рейтинг', callback_data: 'help:points' }],
-      [{ text: '🏅 Досягнення', callback_data: 'help:badges' }],
+      [{ text: '📝 Як перевіряти справу', callback_data: 'help:howto' }],
+      [{ text: '📜 Правила і бали', callback_data: 'help:points' }],
+      ...(LEGACY ? [[{ text: '🏅 Досягнення', callback_data: 'help:badges' }]] : []),
       [{ text: '🔔 Розклад і сповіщення', callback_data: 'help:schedule' }],
       [{ text: '💡 Поширені питання', callback_data: 'help:faq' }],
     ],
   };
 }
 
-// Динамічний список усіх досягнень з умовами — будується з каталогу config.badges,
+// @deprecated Динамічний список усіх досягнень з умовами — будується з каталогу config.badges,
 // щоб не розходитися з реальними критеріями. Групуємо за типом критерію.
 function badgeCriteriaText(c: { type: string; threshold: number }): string {
   switch (c.type) {
@@ -249,14 +270,19 @@ function settingsMenuKeyboard(): any {
       [{ text: T.settingsProfileButton, callback_data: 'settings:profile' }],
       [{ text: T.profileKeysButton, callback_data: 'settings:keys' }],
       [{ text: T.aiModelButton, callback_data: 'settings:aimodel' }],
-      [{ text: T.caseFilterButton, callback_data: 'settings:casefilter' }],
-      [{ text: T.hardButton, callback_data: 'settings:hard' }],
+      ...(LEGACY
+        ? [
+            [{ text: T.caseFilterButton, callback_data: 'settings:casefilter' }],
+            [{ text: T.hardButton, callback_data: 'settings:hard' }],
+          ]
+        : []),
       [{ text: T.keywordsButton, callback_data: 'settings:keywords' }],
+      [{ text: T.cardsButton, callback_data: 'settings:cards' }],
     ],
   };
 }
 
-// Підменю «Чи надсилати складні справи». Поточний варіант позначаємо ✅.
+// @deprecated Підменю «Чи надсилати складні справи». Поточний варіант позначаємо ✅.
 function hardCasesKeyboard(current: boolean): any {
   const opt = (value: boolean, label: string) => [
     { text: (current === value ? '✅ ' : '') + label, callback_data: `settings:sh:${value ? 'yes' : 'no'}` },
@@ -289,7 +315,7 @@ function aiModelKeyboard(current: GeminiModelChoice): any {
   };
 }
 
-// Назва поточного фільтра справ — для показу в підменю/підтвердженні.
+// @deprecated Назва поточного фільтра справ — для показу в підменю/підтвердженні.
 function caseFilterLabel(f: CaseFilter): string {
   return f === 'recognition'
     ? T.caseFilterRecognition
@@ -298,7 +324,7 @@ function caseFilterLabel(f: CaseFilter): string {
       : T.caseFilterAll;
 }
 
-// Підменю вибору фільтра справ. Поточний варіант позначаємо ✅.
+// @deprecated Підменю вибору фільтра справ. Поточний варіант позначаємо ✅.
 function caseFilterKeyboard(current: CaseFilter): any {
   const opt = (value: CaseFilter, label: string) => [
     { text: (current === value ? '✅ ' : '') + label, callback_data: `settings:cf:${value}` },
@@ -487,7 +513,7 @@ function keyboardForQuestion(qIndex: number, hasPrefill = false): any {
 }
 
 // Reply-клавіатура головного меню (внизу екрана). Pause/Resume — динамічно.
-function mainMenuKeyboard(user: BotUser | null): any {
+export function mainMenuKeyboard(user: BotUser | null): any {
   const pauseRow =
     user?.status === 'paused'
       ? [{ text: T.menuResume }]
@@ -495,14 +521,15 @@ function mainMenuKeyboard(user: BotUser | null): any {
   // Кнопка «Розваги» — одна на всі стрімові ігри, ховається лише перемикачем у
   // конфігу. Показуємо її ВСІМ, навіть кому ще не вистачає балів: клік дає текст
   // із поточним балансом і порогом — це видима мотивація дотягнутися до 100.
-  const funRow = telegramBotConfig.fun.enabled ? [[{ text: T.menuFun }]] : [];
+  const funRow = LEGACY && telegramBotConfig.fun.enabled ? [[{ text: T.menuFun }]] : [];
   return {
     keyboard: [
       [{ text: T.menuNext }],
+      [{ text: T.menuVillain }, ...(siteUrl() ? [{ text: T.menuSite }] : [])],
       ...funRow,
       [{ text: T.menuStats }, { text: T.menuProgress }],
-      [{ text: T.menuLeaderboard }, { text: T.menuHallOfFame }],
-      [{ text: T.menuHelp }, { text: T.menuSettings }],
+      [{ text: T.menuLeaderboard }, { text: T.menuHelp }],
+      [{ text: T.menuSettings }],
       pauseRow,
     ],
     resize_keyboard: true,
@@ -744,14 +771,22 @@ async function rememberGroupChat(g: { id: string; title: string; type: string })
   await setMeta('recent_groups', JSON.stringify(without.slice(0, 10)));
 }
 
+// Кнопки рейтингу зі старого меню («Топ-10», «Працівники місяця»).
+function isOldRatingButton(text: string): boolean {
+  const t = text.trim();
+  return t === T.oldMenuLeaderboard || t === T.menuHallOfFame;
+}
+
 // Нормалізуємо текст: команда чи натискання кнопки меню → канонічна команда.
 function normalizeCommand(text: string): string {
   const trimmed = text.trim();
   if (trimmed === T.menuNext) return '/next';
+  if (trimmed === T.menuSite) return '/site';
+  if (trimmed === T.menuVillain) return '/villain';
   if (trimmed === T.menuStats) return '/stats';
   if (trimmed === T.menuProgress) return '/progress';
   if (trimmed === T.menuLeaderboard) return '/leaderboard';
-  if (trimmed === T.menuHallOfFame) return '/halloffame';
+  if (isOldRatingButton(trimmed)) return '/leaderboard';
   if (trimmed === T.menuHelp) return '/help';
   if (trimmed === T.menuSettings) return '/settings';
   if (trimmed === T.menuFun) return '/fun';
@@ -895,24 +930,22 @@ async function handleMessage(msg: any) {
       return;
     }
 
-    // /start login_XXXX — підтвердження «Вхід через бота» на сайті перевірки.
+    // /start login_<код> — вхід на сайт. Спершу питаємо: посилання міг надіслати хтось
+    // інший, щоб увійти в чужий акаунт.
     if (loginCode) {
-      try {
-        const { consumeLoginCode } = await import('../_core/verifLogin.js');
-        const ok = await consumeLoginCode(loginCode, tgId);
-        await sendMessage(
-          chatId,
-          ok
-            ? '✅ Вхід підтверджено! Поверніться на сайт — перевірка відкриється автоматично за кілька секунд.'
-            : '⚠ Код входу невідомий або прострочений (10 хв). Згенеруйте новий на сайті.',
-          { reply_markup: mainMenuKeyboard(currentUser) }
-        );
-      } catch (e: any) {
-        console.error('verif login consume failed', e?.message || e);
-        await sendMessage(chatId, '⚠ Помилка підтвердження входу. Спробуйте пізніше.', {
-          reply_markup: mainMenuKeyboard(currentUser),
-        });
+      const { isLoginCode, loginNumber } = await import('../_core/siteAuth.js');
+      if (!isLoginCode(loginCode)) {
+        await sendMessage(chatId, T.siteLoginExpired, { reply_markup: mainMenuKeyboard(currentUser) });
+        return;
       }
+      await sendMessage(chatId, fmt(T.siteLoginAsk, { number: loginNumber(loginCode) }), {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: T.siteLoginYes, callback_data: `login:yes:${loginCode}` }],
+            [{ text: T.siteLoginNo, callback_data: 'login:no' }],
+          ],
+        },
+      });
       return;
     }
 
@@ -1030,8 +1063,8 @@ async function handleMessage(msg: any) {
     }
     // Захист від випадкового кліку по кнопці меню — її текст не може бути імʼям.
     const menuTexts = new Set([
-      T.menuNext, T.menuStats, T.menuProgress, T.menuLeaderboard, T.menuHallOfFame,
-      T.menuPause, T.menuResume, T.menuHelp, T.menuSettings, T.menuFun, T.menuQuiz, T.menuStandup,
+      T.menuNext, T.menuStats, T.menuProgress, T.menuLeaderboard, T.menuHallOfFame, T.oldMenuLeaderboard,
+      T.menuPause, T.menuResume, T.menuHelp, T.menuSettings, T.menuFun, T.menuQuiz, T.menuStandup, T.menuSite, T.menuVillain,
     ]);
     if (menuTexts.has(rawText.trim())) {
       await sendMessage(chatId, T.nameIsMenuButton || T.namePromptInvalid);
@@ -1080,6 +1113,11 @@ async function handleMessage(msg: any) {
       upsertUser(updated, user.rowIndex),
       sendMessage(chatId, T.resumed, { reply_markup: mainMenuKeyboard(updated) }),
     ]);
+    return;
+  }
+  if (text === '/cancel' && session?.mode === 'ai_check') {
+    await skipAiCase(tgId, session);
+    await sendMessage(chatId, T.cancelled, { reply_markup: mainMenuKeyboard(user) });
     return;
   }
   if (text === '/cancel') {
@@ -1169,7 +1207,7 @@ async function handleMessage(msg: any) {
   // Режим вікторини: будь-який звичайний текст — відповідь на активне питання
   // (відповідати можна скільки завгодно разів). Кнопка меню — вихід із режиму.
   if (user.pendingAction === 'quiz') {
-    if (!text.startsWith('/')) {
+    if (LEGACY && !text.startsWith('/')) {
       await processQuizAnswer(chatId, user, rawText);
       return;
     }
@@ -1177,16 +1215,28 @@ async function handleMessage(msg: any) {
     user.pendingAction = '';
   }
 
+  if (!LEGACY && (text === '/fun' || text === '/quiz' || text === '/standup')) {
+    return void (await sendMessage(chatId, T.sectionRetired, { reply_markup: mainMenuKeyboard(user) }));
+  }
   if (text === '/fun') return void (await cmdFun(chatId, user));
   if (text === '/quiz') return void (await cmdQuiz(chatId, user));
   if (text === '/standup') return void (await cmdStandup(chatId, user));
   if (text === '/stats') return void (await cmdStats(chatId, tgId, user));
   if (text === '/progress') return void (await cmdProgress(chatId, user));
-  if (text === '/leaderboard') return void (await cmdLeaderboard(chatId, tgId, user));
+  if (text === '/leaderboard') {
+    return void (await cmdLeaderboard(chatId, tgId, user, isOldRatingButton(rawText)));
+  }
   if (text === '/halloffame') return void (await cmdHallOfFame(chatId));
   if (text === '/next') return void (await cmdNext(chatId, tgId, session));
+  if (text === '/site') return void (await cmdSite(chatId, user));
+  if (text === '/villain') return void (await sendVillain(chatId, tgId, user?.plainCards));
+  if (text === '/rules') return void (await sendMessage(chatId, aiRulesText()));
 
   // якщо є відкрита сесія — це відповідь на питання
+  if (session?.mode === 'ai_check') {
+    await handleAiText(chatId, user, session, rawText);
+    return;
+  }
   if (session) {
     await processAnswer(chatId, tgId, session, rawText);
     return;
@@ -1227,6 +1277,13 @@ async function handleCallback(cb: any) {
       .catch(e => console.error('maybeShowIntro (callback) failed', e));
   }
 
+  // Кнопка прибраного розділу зі старого повідомлення: пояснюємо й оновлюємо меню.
+  if (!LEGACY && RETIRED_CALLBACK.test(data)) {
+    await answerCallbackQuery(cb.id);
+    await sendMessage(chatId, T.sectionRetired, cbUser ? { reply_markup: mainMenuKeyboard(cbUser) } : {});
+    return;
+  }
+
   // Підменю «Розваги»: перехід у гру або видача посилання на зустріч.
   if (data.startsWith('fun:')) {
     await answerCallbackQuery(cb.id);
@@ -1235,6 +1292,32 @@ async function handleCallback(cb: any) {
     if (action === 'quiz') await cmdQuiz(chatId, cbUser);
     else if (action === 'standup') await cmdStandup(chatId, cbUser);
     else if (action === 'meet') await sendMeetLink(chatId, cbUser);
+    return;
+  }
+
+  // Вхід на сайт: відповідь на «це ви?».
+  if (data.startsWith('login:')) {
+    await answerCallbackQuery(cb.id);
+    let reply = T.siteLoginDenied;
+    if (data.startsWith('login:yes:') && cbUser) {
+      const { confirmSiteLogin } = await import('../_core/siteAuth.js');
+      reply = (await confirmSiteLogin(data.slice('login:yes:'.length), tgId)) ? T.siteLoginDone : T.siteLoginExpired;
+    }
+    if (messageId) await editMessageText(chatId, messageId, reply);
+    return;
+  }
+
+  // Картки ШІ-перевірки.
+  if (data.startsWith('ai:')) {
+    if (!cbUser) await answerCallbackQuery(cb.id);
+    else await handleAiCallback(cb, cbUser, cbSession);
+    return;
+  }
+
+  // Архівний поганець і бонуси.
+  if (data.startsWith('vl:')) {
+    if (!cbUser) await answerCallbackQuery(cb.id);
+    else await handleVillainCallback(cb, tgId, cbUser.plainCards);
     return;
   }
 
@@ -1271,8 +1354,10 @@ async function handleCallback(cb: any) {
       }
       case 'stats':       await cmdStats(chatId, tgId, cbUser); break;
       case 'progress':    await cmdProgress(chatId, cbUser); break;
+      case 'villain':     await sendVillain(chatId, tgId, cbUser?.plainCards); break;
+      // halloffame — кнопка старих розсилок, той самий рейтинг.
+      case 'halloffame':
       case 'leaderboard': await cmdLeaderboard(chatId, tgId, cbUser); break;
-      case 'halloffame':  await cmdHallOfFame(chatId); break;
       case 'help':        await sendMessage(chatId, T.helpText, { reply_markup: helpMenuKeyboard() }); break;
       case 'settings':    await cmdSettings(chatId, cbUser); break;
       default: break; // невідома дія — клік уже залоговано, мовчки виходимо
@@ -1293,7 +1378,7 @@ async function handleCallback(cb: any) {
       menu: T.helpText,
       about: T.helpAbout,
       howto: T.helpHowToAnswer,
-      points: T.helpPoints,
+      points: `${aiRulesText()}\n\n${T.helpPoints}`,
       badges: buildBadgesHelpText(),
       schedule: T.helpSchedule,
       faq: T.helpFaq,
@@ -1406,6 +1491,22 @@ async function handleCallback(cb: any) {
           reply_markup: aiModelKeyboard(value),
         });
       }
+      return;
+    }
+    // --- Вигляд карток ШІ-перевірки: таблиця або фото з підписом ---
+    if (action === 'cards' || action === 'cards:rich' || action === 'cards:plain') {
+      let plain = !!user.plainCards;
+      if (action !== 'cards') {
+        plain = action === 'cards:plain';
+        await patchUser(tgId, { plainCards: plain });
+      }
+      await sendMessage(chatId, fmt(T.cardsTitle, { current: plain ? T.cardsPlain : T.cardsRich }), {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: plain ? T.cardsRich : T.cardsPlain, callback_data: plain ? 'settings:cards:rich' : 'settings:cards:plain' }],
+          ],
+        },
+      });
       return;
     }
     // --- Чи надсилати складні справи ---
@@ -1580,6 +1681,11 @@ async function handleCallback(cb: any) {
   // Відповідь на пропозицію складної справи. У будь-якому разі скидаємо лічильник.
   if (data === 'hardoffer:yes' || data === 'hardoffer:no') {
     await answerCallbackQuery(cb.id);
+    if (!LEGACY) {
+      // Пропозиція зі старого повідомлення: справи тепер однакові, просто даємо наступну.
+      if (cbUser) await cmdNext(chatId, tgId, cbSession);
+      return;
+    }
     await patchUser(tgId, { casesSinceHardOffer: 0 });
     await sendMessage(chatId, T.processingNotice);
     await dispatchCaseToUser(tgId, true, /*forceHard*/ data === 'hardoffer:yes');
@@ -1599,10 +1705,15 @@ async function handleCallback(cb: any) {
     return;
   }
 
-  // Найкращі працівники: рейтинг обраного місяця (місце + сусіди).
+  // Рейтинг: список минулих місяців або один обраний (місце + сусіди).
   if (data.startsWith('hof:')) {
     await answerCallbackQuery(cb.id);
     const month = data.slice('hof:'.length);
+    if (month === 'pick') {
+      await cmdHallOfFame(chatId);
+      return;
+    }
+    if (!/^\d{4}-\d{2}$/.test(month)) return;
     await sendMessage(chatId, await buildMonthlyLeaderboardText(month, tgId));
     return;
   }
@@ -1625,7 +1736,8 @@ async function handleCallback(cb: any) {
   }
 
   // ack + читання питань — паралельно (сесію прочитано разом із юзером на вході).
-  const session = cbSession;
+  // Кнопка старої картки не має діяти на відкриту ШІ-справу.
+  const session = cbSession?.mode === 'ai_check' ? null : cbSession;
   const [, questions] = await Promise.all([
     answerCallbackQuery(cb.id),
     getQuestions(),
@@ -1849,6 +1961,12 @@ async function handleCallback(cb: any) {
 // --------- commands ---------
 
 async function cmdNext(chatId: number, tgId: string, existing: BotSession | null) {
+  // Спершу ШІ-перевірка — основний режим. Розпочату справу старого режиму даємо закінчити.
+  if (!existing || existing.mode === 'ai_check' || existing.state === 'submitting') {
+    const user = await getUser(tgId);
+    if (user && (await dispatchAiCase(user, existing?.mode === 'ai_check' ? existing.caseId : ''))) return;
+    if (existing?.mode === 'ai_check') existing = null; // її справу вже закрито або прибрано
+  }
   // Миттєвий фідбек поки шукаємо/відкриваємо. Не чекаємо його одразу: запит у
   // Telegram летить паралельно з читаннями з БД (кандидати, преференси), а перед
   // кожним наступним повідомленням дочікуємось — порядок у чаті той самий.
@@ -1904,8 +2022,8 @@ async function cmdNextInner(
   // Кожну 20-ту справу юзеру з «Ні» пропонуємо складну — але ЛИШЕ якщо складна справа
   // реально доступна цьому юзеру. Немає складних → не набридаємо, даємо звичайну
   // (лічильник не скидаємо — запропонуємо, щойно складна зʼявиться).
-  const hardPref = await getUserHardPref(tgId);
-  if (!hardPref.sendHardCases && hardPref.casesSinceHardOffer >= HARD_OFFER_EVERY) {
+  const hardPref = LEGACY ? await getUserHardPref(tgId) : null;
+  if (hardPref && !hardPref.sendHardCases && hardPref.casesSinceHardOffer >= HARD_OFFER_EVERY) {
     const hardAvailable = await hasCandidateForUser(tgId, { forceHard: true, excludeCaseId });
     if (hardAvailable) {
       await notice;
@@ -1921,10 +2039,10 @@ async function cmdNextInner(
     }
   }
   // Ручне «Нова справа» — іґноруємо paused, бо опція розсилки тільки для авторозсилок.
-  await dispatchCaseToUser(tgId, true, false, excludeCaseId, notice);
+  await dispatchCaseToUser(tgId, true, false, excludeCaseId, notice, /*tryAi*/ false);
 }
 
-// Кожну N-ту видану справу пропонуємо складну юзеру, який їх не отримує за замовч.
+// @deprecated Кожну N-ту видану справу пропонуємо складну юзеру, який їх не отримує за замовч.
 const HARD_OFFER_EVERY = 20;
 
 async function cmdStats(chatId: number, tgId: string, user: BotUser) {
@@ -1944,7 +2062,6 @@ async function cmdStats(chatId: number, tgId: string, user: BotUser) {
     badgesSeededAt: user.badgesSeededAt,
   });
   const badges = await countEarnedInCatalog(tgId);
-  const points = computePointsForToday(Math.max(todayCount, 1));
   // Місце й (підтверджені) бали — за поточний місяць. Денних «балів» не показуємо:
   // частина сьогоднішніх дій — непідтверджені, тож одне число вводило б в оману.
   const myIdx = monthly.findIndex(u => u.tgId === tgId);
@@ -1954,7 +2071,6 @@ async function cmdStats(chatId: number, tgId: string, user: BotUser) {
     name: user.displayName,
     monthPoints,
     todayCount,
-    multiplier: points.multiplier,
     rank,
     totalUsers: monthly.length,
   });
@@ -1976,12 +2092,22 @@ async function cmdStats(chatId: number, tgId: string, user: BotUser) {
     rows.push([{ text: T.menuBadges, callback_data: 'badges' }]);
   }
   // Непідтверджені бали + вхід до списку справ без балів.
-  const unconfirmed = await getUnconfirmedTotal(tgId).catch(() => 0);
+  const [unconfirmed, ai] = await Promise.all([
+    getUnconfirmedTotal(tgId).catch(() => 0),
+    getAiMy(tgId).catch(e => {
+      console.error('ai_my failed', e?.message || e);
+      return null;
+    }),
+  ]);
+  if (ai && ai.pending_cases > 0) body += '\n' + pendingLine(ai);
+  if (ai && (ai.pending_cases > 0 || ai.recent.length > 0)) {
+    rows.push([{ text: T.aiMyButton, callback_data: 'ai:my' }]);
+  }
   if (unconfirmed > 0) {
     body += '\n' + fmt(T.unconfirmedLine, { points: Math.round(unconfirmed * 100) / 100 });
   }
   rows.push([{ text: T.nopointsButton, callback_data: 'nopoints' }]);
-  rows.push([{ text: T.puzzleResultsButton, callback_data: 'puzzle:me' }]);
+  if (LEGACY) rows.push([{ text: T.puzzleResultsButton, callback_data: 'puzzle:me' }]);
   await sendMessage(chatId, body, { reply_markup: { inline_keyboard: rows } });
 }
 
@@ -2006,16 +2132,21 @@ async function sendNoPointsList(chatId: number | string, tgId: string) {
   }
 }
 
+async function cmdSite(chatId: number, user: BotUser) {
+  const url = siteUrl();
+  if (!url) return void (await sendMessage(chatId, T.helpText, { reply_markup: mainMenuKeyboard(user) }));
+  await sendMessage(chatId, T.siteText, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: T.siteOpenButton, web_app: { url: `${url}/` } }],
+        [{ text: T.siteBrowserButton, url: `${url}/` }],
+      ],
+    },
+  });
+}
+
 async function cmdProgress(chatId: number, user: BotUser) {
-  // SQL-агрегація для списку описів + такі ж SQL-агрегати для ETA фонду.
-  // Раніше тут робився getAllCases() — головне джерело egress (11 МБ/виклик).
-  const target = telegramBotConfig.cases.targetSubmissions;
-  const etaWindows = telegramBotConfig.fund.rateWindowsDays;
-  const [rawDescriptions, etaStats] = await Promise.all([
-    getDescriptionProgressViaRpc(target),
-    getFundEtaStats(target, etaWindows.short, etaWindows.long),
-  ]);
-  const eta = computeFundEtaFromStats(etaStats);
+  const { eta, doneCount: fullyDoneCount, open } = await getProgress();
   const etaLine =
     eta.remaining <= 0
       ? fmt(T.fundEtaDone, { fundNumber: eta.fundNumber })
@@ -2033,29 +2164,15 @@ async function cmdProgress(chatId: number, user: BotUser) {
           remaining: eta.remaining,
           windowDays: eta.longWindowDays,
         });
-  // Перетворюємо у формат для відображення: name + donePct.
-  const descriptions = rawDescriptions
-    .map(d => ({
-      name: `${d.archive} ${d.fund}-${d.opys}`,
-      earliestCreatedAt: d.earliestCreatedAt,
-      totalCases: d.totalCases,
-      doneCases: d.doneCases,
-      donePct:
-        d.totalCases > 0
-          ? Math.round((d.doneCases / d.totalCases) * 1000) / 10
-          : 0,
-    }))
-    .sort((a, b) => a.earliestCreatedAt.localeCompare(b.earliestCreatedAt));
   // Перші 3 НЕ повністю розпізнані описи (щоб мотивувати докрутити).
-  const top = descriptions.filter(d => d.doneCases < d.totalCases).slice(0, 3);
-  const fullyDoneCount = descriptions.filter(d => d.doneCases === d.totalCases).length;
+  const top = open.slice(0, 3);
   const header = fmt(T.progressTotalDescriptions, { count: fullyDoneCount });
   const blocks = top.map(d =>
     fmt(T.progressDescriptionLine, {
       name: escapeHtml(d.name),
-      donePct: d.donePct,
-      doneCases: d.doneCases,
-      totalCases: d.totalCases,
+      donePct: d.pct,
+      doneCases: d.done,
+      totalCases: d.total,
     })
   );
   // Якщо сьогодні марафон — додаємо рядок із датою завершення та коефіцієнтом.
@@ -2071,12 +2188,14 @@ async function cmdProgress(chatId: number, user: BotUser) {
   const body = [marathonLine, etaLine, header, ...blocks].filter(Boolean).join('\n\n');
   // Inline-кнопка гри «Описовий пазл». Reply-меню внизу лишається (is_persistent).
   await sendMessage(chatId, body, {
-    reply_markup: { inline_keyboard: [[{ text: T.menuPuzzle, callback_data: 'puzzle' }]] },
+    reply_markup: LEGACY
+      ? { inline_keyboard: [[{ text: T.menuPuzzle, callback_data: 'puzzle' }]] }
+      : mainMenuKeyboard(user),
   });
 }
 
 // 'YYYY-MM' → «травень 2026». Форматер виносимо на module-level, щоб не платити
-// ICU-лукапи на кожен виклик (а викликається у Топ-10 та архіві місяців).
+// ICU-лукапи на кожен виклик (а викликається в рейтингу й списку місяців).
 const MONTH_UK_FMT = new Intl.DateTimeFormat('uk-UA', {
   timeZone: 'UTC', month: 'long', year: 'numeric',
 });
@@ -2089,13 +2208,18 @@ function pts2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-// Текст місячного Топ-10: топ-10 + (якщо поза десяткою) сусіди — один над, сам, один під.
+// Текст місячного рейтингу: топ-10 + (якщо поза десяткою) сусіди — один над, сам, один під.
 async function buildMonthlyLeaderboardText(month: string, tgId: string): Promise<string> {
-  const all = await getMonthlyLeaderboard(month);
+  const [all, marks] = await Promise.all([getMonthlyLeaderboard(month), getMarks()]);
+  // Значок і титул переможця біля імені.
+  const who = (u: { tgId: string; displayName: string }) => {
+    const m = marks.get(u.tgId);
+    return `${m?.sign ? `${m.sign} ` : ''}${escapeHtml(u.displayName || '—')}${m?.title ? ' 🏆' : ''}`;
+  };
   const header = fmt(T.leaderboardMonthHeader, { month: formatMonthUk(month) });
   const top = all.slice(0, 10);
   const lines = top.map(
-    (u, i) => `${i + 1}. ${escapeHtml(u.displayName || '—')} — ${pts2(u.points)}`
+    (u, i) => `${i + 1}. ${who(u)} — ${pts2(u.points)}`
   );
   let body = `${header}\n${lines.join('\n') || '—'}`;
   const myRank = all.findIndex(u => u.tgId === tgId);
@@ -2107,18 +2231,24 @@ async function buildMonthlyLeaderboardText(month: string, tgId: string): Promise
       body +=
         i === myRank
           ? fmt(T.leaderboardYou, { rank: i + 1, points: pts2(u.points) })
-          : `\n${i + 1}. ${escapeHtml(u.displayName || '—')} — ${pts2(u.points)}`;
+          : `\n${i + 1}. ${who(u)} — ${pts2(u.points)}`;
     }
   }
   return body;
 }
 
-async function cmdLeaderboard(chatId: number, tgId: string, user: BotUser) {
+// refreshMenu — людина натиснула кнопку старого меню: замість кнопки «Минулі місяці»
+// надсилаємо нове меню (два набори кнопок в одному повідомленні Telegram не дозволяє).
+async function cmdLeaderboard(chatId: number, tgId: string, user: BotUser, refreshMenu = false) {
   const body = await buildMonthlyLeaderboardText(kyivMonthString(), tgId);
-  await sendMessage(chatId, body, { reply_markup: mainMenuKeyboard(user) });
+  await sendMessage(chatId, body, {
+    reply_markup: refreshMenu
+      ? mainMenuKeyboard(user)
+      : { inline_keyboard: [[{ text: T.ratingMonthsButton, callback_data: 'hof:pick' }]] },
+  });
 }
 
-// «Найкращі працівники»: список доступних місяців (кнопками). Вибір місяця → hof:<month>.
+// Минулі місяці рейтингу: список кнопками. Вибір місяця → hof:<month>.
 async function cmdHallOfFame(chatId: number) {
   const months = await getMonthlyMonths();
   if (months.length === 0) {
@@ -2132,6 +2262,7 @@ async function cmdHallOfFame(chatId: number) {
   await sendMessage(chatId, T.hallOfFamePick, { reply_markup: { inline_keyboard: rows } });
 }
 
+// @deprecated Усе до кінця блоку стендапу працює лише з legacyGamification.
 // ---------- РОЗВАГИ (спільне меню стрімових ігор) ----------
 // Одна кнопка меню → inline-підменю: вікторина, стендап, посилання на зустріч.
 // Ігри всередині показуються за власними перемикачами quiz/standup.enabled.
@@ -2420,8 +2551,8 @@ async function processRenameInput(chatId: number, user: BotUser, rawText: string
   }
   // Захист від випадкового кліку по кнопці меню — її текст не може бути імʼям.
   const menuTexts = new Set([
-    T.menuNext, T.menuStats, T.menuProgress, T.menuLeaderboard,
-    T.menuPause, T.menuResume, T.menuHelp, T.menuSettings, T.menuFun, T.menuQuiz, T.menuStandup,
+    T.menuNext, T.menuStats, T.menuProgress, T.menuLeaderboard, T.menuHallOfFame, T.oldMenuLeaderboard,
+    T.menuPause, T.menuResume, T.menuHelp, T.menuSettings, T.menuFun, T.menuQuiz, T.menuStandup, T.menuSite, T.menuVillain,
   ]);
   if (menuTexts.has(rawText.trim())) {
     await sendMessage(chatId, T.nameIsMenuButton || T.namePromptInvalid, {
@@ -2630,8 +2761,15 @@ export async function dispatchCaseToUser(
   excludeCaseId?: string,
   // Ще не доставлене «Обробляю…» (cmdNext): читання з БД ідуть паралельно з ним,
   // а перед першим власним повідомленням чекаємо, щоб не обігнати його в чаті.
-  pendingNotice?: Promise<unknown>
+  pendingNotice?: Promise<unknown>,
+  // false — ШІ-справу для цієї людини вже шукали (cmdNext) або просили саме складну.
+  tryAi = !forceHard
 ): Promise<boolean> {
+  if (tryAi) {
+    const u = await getUser(tgId);
+    if (!u || u.banned || (!ignorePaused && u.status !== 'active')) return false;
+    if (await dispatchAiCase(u)) return true;
+  }
   // Паралельні незалежні читання.
   const [user, next, questions] = await Promise.all([
     getUser(tgId),
@@ -2643,7 +2781,7 @@ export async function dispatchCaseToUser(
   if (!ignorePaused && user.status !== 'active') return false;
   if (!next) {
     // Просили складну, але її немає — фолбек на звичайну (без «справ немає»).
-    if (forceHard) return dispatchCaseToUser(tgId, ignorePaused, false, excludeCaseId, pendingNotice);
+    if (forceHard) return dispatchCaseToUser(tgId, ignorePaused, false, excludeCaseId, pendingNotice, false);
     await pendingNotice;
     await sendMessage(tgId, T.noCasesLeft);
     return false;
@@ -2657,7 +2795,7 @@ export async function dispatchCaseToUser(
   const dispatchedPatch: Partial<BotUser> = {
     lastDispatchedCaseId: next.caseId,
     lastDispatchedAt: nowIsoUtc(),
-    ...(user.sendHardCases ? {} : { casesSinceHardOffer: (user.casesSinceHardOffer || 0) + 1 }),
+    ...(!LEGACY || user.sendHardCases ? {} : { casesSinceHardOffer: (user.casesSinceHardOffer || 0) + 1 }),
   };
 
   // Спочатку фото — щоб користувач бачив документ ДО першого питання.

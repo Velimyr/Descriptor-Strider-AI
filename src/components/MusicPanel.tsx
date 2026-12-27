@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 import React, { useEffect, useRef, useState } from 'react';
 import { Music, ChevronDown, ChevronUp, VolumeX, Play, Square } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';

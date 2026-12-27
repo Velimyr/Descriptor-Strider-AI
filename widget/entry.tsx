@@ -1,3 +1,4 @@
+// @deprecated Віджет із перевіркою справ замінено кнопкою на сайт (button.ts).
 // Entry-point віджета. Бандлиться у dist/widget/widget.js (IIFE).
 // Партнер встановлює тег:
 //   <script src="https://blukach.app/widget.js"

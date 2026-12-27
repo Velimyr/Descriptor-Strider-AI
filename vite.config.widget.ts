@@ -1,17 +1,15 @@
-// Окрема Vite-конфігурація для бандла віджета.
+// Окрема Vite-конфігурація для кнопки на сайтах партнерів.
 // Збірка: `npm run build:widget` → dist/widget/widget.js (один IIFE-файл).
-// CSS інлайниться у JS-бандл (?inline import) і потім вставляється у shadow root.
-import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [react()],
+  publicDir: false,
   build: {
     outDir: 'dist/widget',
     emptyOutDir: true,
     lib: {
-      entry: path.resolve(__dirname, 'widget/entry.tsx'),
+      entry: path.resolve(__dirname, 'widget/button.ts'),
       name: 'BlukachWidget',
       formats: ['iife'],
       fileName: () => 'widget.js',

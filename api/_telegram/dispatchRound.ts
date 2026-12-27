@@ -174,7 +174,8 @@ async function runChunkUnderLease(force: boolean): Promise<TickChunkResult> {
       if (ageMs > ttlMs) {
         await deleteSession(tgId);
         // Звільняємо collab-лок і фіксуємо «пропущено», щоб ту саму справу не показати знову.
-        if (session.caseId) {
+        // ШІ-справу пропущеною не вважаємо: людина її не відхиляла, а блокування вже минуло.
+        if (session.caseId && session.mode !== 'ai_check') {
           try {
             const cse = await getCase(session.caseId);
             if (cse?.mode === 'collaborative' && cse.lockedByTgId === tgId) {

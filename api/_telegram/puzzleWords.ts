@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів; працює лише з legacyGamification.
 // Чисті функції токенізації/зіставлення слів пазла. Leaf-модуль (імпортує лише
 // типи), щоб і scheduler, і puzzle могли його використати без циклічних залежностей.
 import type { TableColumn } from '../../src/types.js';

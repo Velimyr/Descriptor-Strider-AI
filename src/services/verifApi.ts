@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 // Клієнт API сайту перевірки (/api/verif). Токен сесії — у localStorage.
 const TOKEN_KEY = 'verif_session_token';
 

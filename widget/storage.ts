@@ -1,3 +1,4 @@
+// @deprecated Віджет із перевіркою справ замінено кнопкою на сайт (button.ts).
 // LocalStorage для віджета. Ключі — з префіксом partnerId щоб два партнери на
 // одному origin (рідкісний кейс) не перетиралися.
 import type { SessionInfo } from './api.js';

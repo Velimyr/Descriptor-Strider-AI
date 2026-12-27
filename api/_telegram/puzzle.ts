@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів; працює лише з legacyGamification.
 // «Описовий пазл» — рушій гри (БД + нарахування + сповіщення + UI).
 // Чисті функції токенізації — у ./puzzleWords (leaf-модуль), реекспортуємо їх
 // тут для зворотної сумісності з наявними імпортами.
@@ -61,6 +62,7 @@ export async function isPuzzleBlockedBySkips(tgId: string): Promise<boolean> {
 // Викликається одразу після запису пропуску. Рівно в мить досягнення ліміту
 // шлемо попередження — один раз за добу, а не на кожен наступний пропуск.
 export async function onCaseSkipped(chatId: number | string, tgId: string): Promise<void> {
+  if (!telegramBotConfig.legacyGamification) return;
   const limit = telegramBotConfig.puzzle.dailySkipLimit;
   if (!(limit > 0)) return;
   try {
@@ -86,6 +88,7 @@ export async function collectPuzzleWordsOnCreate(
   questions: TableColumn[],
   answers: string[]
 ): Promise<void> {
+  if (!telegramBotConfig.legacyGamification) return;
   try {
     const today = kyivDateString();
     const puzzle = await getPuzzle(today);
@@ -120,6 +123,7 @@ export async function collectPuzzleWordsOnCreate(
 // зачеплених гравців перевіряємо повний збір фрази → видача призу.
 // Ідемпотентно: вже підтверджені слова не чіпаються.
 export async function onCollabCaseConfirmed(caseId: string, closed: boolean): Promise<void> {
+  if (!telegramBotConfig.legacyGamification) return;
   try {
     if (telegramBotConfig.puzzle.confirmMode === 'full' && !closed) return;
     const today = kyivDateString();

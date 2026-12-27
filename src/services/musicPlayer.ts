@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 export type Track = 'rock' | 'jazz' | 'lofi' | 'ocean';
 
 export const TRACKS: { id: Track; label: string }[] = [

@@ -55,12 +55,12 @@ Vercel: сайт, віджет, адмінка, API         Oracle VM: bot-serve
 
 ## 0. Перед початком
 
-1. **`main` не чіпати**: на ньому працюють користувачі. VM бере код з гілки `develop`.
-   Vercel робить з неї лише preview-деплой, продакшн не змінюється.
-2. Закомітьте й запуште зміни для VM у `develop`.
-3. ⚠️ Бот на VM працює з бойовою базою і реальними користувачами, тож усе, що потрапить у
-   `develop`, після `git pull` на VM одразу дійде до користувачів. Робіть `git pull` на VM
-   лише тоді, коли `develop` готовий до релізу.
+1. **VM бере код з гілки `main`**, з тієї ж, що й продакшн на Vercel.
+2. ⚠️ **Не перемикайте VM на `develop`.** Це гілка для тестування: Vercel робить з неї
+   preview-деплой з окремим ботом і таблицями `botdev_`. Бот на VM працює з бойовою базою і
+   реальними користувачами, тож недороблене з `develop` одразу дійшло б до них.
+3. Реліз, саме в такому порядку: виконати `schema.sql` на базі, злити `develop` у `main`
+   (Vercel задеплоїть сам), потім `git pull` на VM.
 
 ## 1. Реєстрація в Oracle Cloud
 
@@ -142,7 +142,7 @@ sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapf
 ## 5. Код
 
 ```bash
-cd ~ && git clone https://github.com/Velimyr/Descriptor-Strider-AI.git && cd Descriptor-Strider-AI && git checkout develop && npm ci
+cd ~ && git clone https://github.com/Velimyr/Descriptor-Strider-AI.git && cd Descriptor-Strider-AI && git checkout main && npm ci
 ```
 
 ## 6. Секрети (`.env`)
@@ -159,6 +159,8 @@ USER_KEY_ENC_SECRET=
 WEB_SESSION_SECRET=
 KARMA_TOKEN=
 BLUKACH_BOT_SECRET=
+# WEB_SESSION_SECRET — той самий, що на Vercel: інакше вхід на сайт через бота не спрацює
+# SITE_URL= — лише якщо адреса сайту інша, ніж site.url у src/telegram-bot/config.ts
 # TABLE_PREFIX — для проду НЕ задавати (порожній префікс)
 # HEALTHCHECK_URL= — див. крок 10
 ```
@@ -252,8 +254,7 @@ Oracle може зупинити безкоштовну VM, якщо за 7 дн
 
 ## Оновлення коду
 
-Vercel деплоїться сам, а **VM — ні**. VM бере код з гілки, яку на ній витягнуто (спершу
-`develop`). Після змін у цій гілці, що зачіпають `api/**`, `src/telegram-bot/**` або
+Vercel деплоїться сам, а **VM — ні**. VM бере код з гілки `main`. Після змін у ній, що зачіпають `api/**`, `src/telegram-bot/**` або
 залежності, оновіть VM:
 
 ```bash

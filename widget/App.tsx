@@ -1,3 +1,4 @@
+// @deprecated Віджет із перевіркою справ замінено кнопкою на сайт (button.ts).
 // Головний компонент віджета. Стейт-машина: floater → invite → case → submitted.
 // Один файл щоб тримати MVP-бандл невеликим — рефакторити коли UX усталиться.
 import React, { useCallback, useEffect, useRef, useState } from 'react';

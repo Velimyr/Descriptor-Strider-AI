@@ -1,3 +1,4 @@
+// @deprecated Бейджі замінено архівними поганцями; працює лише з legacyGamification.
 // Бейджі (досягнення). Каталог — у config.badges. Кожен бейдж видається один раз
 // і назавжди (PK у bot_user_badges). Картинки лежать у api/telegram/badges/ і
 // кешуються як Telegram file_id у bot_meta (так само як онбординг-картинка).
@@ -105,6 +106,7 @@ async function getBadgeMedia(badge: BadgeDef): Promise<BadgeMedia | null> {
 export async function countEarnedInCatalog(
   tgId: string
 ): Promise<{ earned: number; total: number }> {
+  if (!telegramBotConfig.legacyGamification) return { earned: 0, total: 0 };
   const all = telegramBotConfig.badges;
   const earned = new Set(await getEarnedBadgeIds(tgId));
   return { earned: all.filter(b => earned.has(b.id)).length, total: all.length };
@@ -196,7 +198,7 @@ export async function evaluateBadges(opts: {
   badgesSeededAt: string;
 }): Promise<void> {
   const all = telegramBotConfig.badges;
-  if (all.length === 0) return;
+  if (!telegramBotConfig.legacyGamification || all.length === 0) return;
   try {
     const earned = new Set(await getEarnedBadgeIds(opts.tgId));
     const candidates = all.filter(b => !earned.has(b.id));
@@ -246,7 +248,7 @@ export async function evaluateWebBadges(opts: {
   todayCount: number;
 }): Promise<BadgeDef[]> {
   const all = telegramBotConfig.badges;
-  if (all.length === 0) return [];
+  if (!telegramBotConfig.legacyGamification || all.length === 0) return [];
   try {
     const earned = new Set(await getEarnedBadgeIds(opts.tgId));
     const candidates = all.filter(b => !earned.has(b.id));

@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, LogOut, User as UserIcon, Award, Pencil, X, Check, Send } from 'lucide-react';
 import * as verifApi from '../../services/verifApi';

@@ -53,7 +53,7 @@ function applyDarkClass(root: HTMLElement, dark: boolean) {
 }
 
 // Затемнюємо hex на ~10% для hover-стану кастомного кольору.
-function darken(hex: string, ratio = 0.85): string {
+export function darken(hex: string, ratio = 0.85): string {
   if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
   const n = parseInt(hex.slice(1), 16);
   const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 0xff) * ratio)));

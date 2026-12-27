@@ -25,7 +25,9 @@ const cfg = telegramBotConfig;
 // Потрібен, щоб масова розсилка (cron по всіх юзерах) не смикала БД для кожного.
 let puzzleCtxCache: { date: string; words: Set<string>; titleIdx: number; expires: number } | null = null;
 
+// @deprecated Пазл: без legacyGamification контекст порожній і база не читається.
 async function getTodayPuzzleContext(): Promise<{ words: Set<string>; titleIdx: number }> {
+  if (!cfg.legacyGamification) return { words: new Set(), titleIdx: -1 };
   const today = kyivDateString();
   if (puzzleCtxCache && puzzleCtxCache.date === today && puzzleCtxCache.expires > Date.now()) {
     return { words: puzzleCtxCache.words, titleIdx: puzzleCtxCache.titleIdx };
@@ -175,10 +177,10 @@ async function loadCandidatesForUser(
   // Спершу — легкі преференси (складність, фільтр справ), бо режим складності
   // треба знати ДО вибірки кандидатів (фільтр складності — всередині RPC).
   // У межах withRequestCache обидва беруться з одного закешованого рядка юзера.
-  const [hardPref, caseFilter] = await Promise.all([
-    getUserHardPref(tgId),
-    getUserCaseFilter(tgId),
-  ]);
+  // Обидва налаштування прибрано з бота: без legacyGamification усі отримують усі справи.
+  const [hardPref, caseFilter] = cfg.legacyGamification
+    ? await Promise.all([getUserHardPref(tgId), getUserCaseFilter(tgId)])
+    : [{ sendHardCases: true }, 'all' as const];
   const hardMode: HardMode = opts?.forceHard
     ? 'only'
     : hardPref.sendHardCases
@@ -309,6 +311,7 @@ export interface PointsResult {
 /**
  * Бал = base × multiplier(todayCount після інкременту).
  * Множник: < tier1 → 1, < tier2 → tier1.multiplier, інакше tier2.multiplier.
+ * Без legacyGamification множник завжди 1.
  * baseOverride — для collab-режиму (3 за розпізнавання, 1 за перевірку).
  */
 export function computePointsForToday(
@@ -318,7 +321,8 @@ export function computePointsForToday(
   const { base, tier1, tier2 } = cfg.points;
   const b = typeof baseOverride === 'number' ? baseOverride : base;
   let multiplier = 1;
-  if (todayCountAfterInc >= tier2.thresholdInclusive) multiplier = tier2.multiplier;
+  if (!cfg.legacyGamification) multiplier = 1;
+  else if (todayCountAfterInc >= tier2.thresholdInclusive) multiplier = tier2.multiplier;
   else if (todayCountAfterInc >= tier1.thresholdInclusive) multiplier = tier1.multiplier;
   return {
     pointsEarned: Math.round(b * multiplier * 100) / 100,

@@ -1,6 +1,8 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 // Сторінка шоу для стріму (/quiz). Дві вкладки — «Вікторина» й «Архівний
 // стендап» — зі спільним рейтингом балів. Доступ за адмін-логіном (той самий,
 // що й у адмінці бота).
+import '../../index.css';
 import React, { useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { cn } from '../../lib/utils';

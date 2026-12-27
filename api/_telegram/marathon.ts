@@ -1,3 +1,5 @@
+// @deprecated Замінено архівними поганцями; працює лише з legacyGamification.
+// (kyivWallString/normalizeWall/formatWallLocal використовує ще quiz.ts.)
 // Логіка марафонів: у заданий у конфізі проміжок часу бали за вказані дії
 // множаться на coefficient. Проміжок задається САМЕ в конфізі
 // (src/telegram-bot/config.ts → marathons) як start/end за київським часом, не в БД.
@@ -66,6 +68,7 @@ function currentBotEnv(): 'dev' | 'prod' {
 // Марафон, активний у вказаний момент (за замовч. — зараз) і на поточному контурі.
 // Активність: start <= зараз < end (кінець не включно).
 export function getActiveMarathon(now: Date = new Date()): ActiveMarathon | null {
+  if (!cfg.legacyGamification) return null;
   const env = currentBotEnv();
   const nowWall = kyivWallString(now);
   for (const m of cfg.marathons || []) {

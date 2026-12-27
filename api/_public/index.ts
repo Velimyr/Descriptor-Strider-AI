@@ -1,9 +1,7 @@
 // Public API віджета. Маунтиться у api/index.ts як /api/public/v1.
 //
-// Усі ендпоінти потребують X-Partner-Key (валідується widgetCors+requirePartner).
-// Більшість також потребують Authorization: Bearer <session_token>.
-//
-// Ендпоінти:
+// Діє лише GET /partner-config — вигляд кнопки партнера (ключ X-Partner-Key + origin).
+// Решта — @deprecated API колишнього віджета, відповідає 410:
 //   POST   /session/start           — створює анонімного web-юзера, видає токен
 //   POST   /session/heartbeat       — продовжує collab-лок поточної справи (опційно)
 //   GET    /case/next               — наступна справа для юзера
@@ -23,6 +21,7 @@ import { skipCase } from '../_core/skip.js';
 import { getLeaderboard, getStatsForUser } from '../_core/stats.js';
 import { createLinkCode, getLinkCode } from '../_core/linking.js';
 import { proxyCaseImage } from './image.js';
+import { telegramBotConfig } from '../../src/telegram-bot/config.js';
 
 // Telegram-username бота (без @), куди йде deep-link для лінкінгу.
 // Можна перевизначити env-ом TELEGRAM_BOT_USERNAME.
@@ -35,29 +34,22 @@ const router = express.Router();
 router.use(widgetCors);
 
 // ---------- PARTNER CONFIG ----------
-// Публічна (без сесії) конфігурація для віджета: тема, колір, текст кнопки,
-// префікс ніку, допоміжні тексти. Викликається віджетом на ініціалізації.
-router.get('/partner-config', requirePartner, async (req, res) => {
+// Вигляд кнопки партнера (widget/button.ts). Браузер тримає відповідь годину, щоб
+// кожен перегляд сторінки партнера не будив функцію.
+router.get('/partner-config', requirePartner, (req, res) => {
   const p = req.partner!;
-  const { telegramBotConfig } = await import('../../src/telegram-bot/config.js');
-  const t = telegramBotConfig.texts;
-  res.json({
-    partner_id: p.partnerId,
-    name: p.name,
-    nickname_prefix: p.nicknamePrefix,
-    customization: p.customization,
-    // Username бота для віджета — для всіх посилань (LinkedView).
-    // Той самий ENV що для генерації deep-link, щоб віджет не мав хардкоду.
-    tg_bot_username: TG_BOT_USERNAME,
-    help: {
-      descStruct: t.helpDescStruct,
-      about: t.helpAbout,
-      howToAnswer: t.helpHowToAnswer,
-      points: t.helpPoints,
-      faq: t.helpFaq,
-      introAck: t.introAckButton,
-    },
-  });
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('Vary', 'Origin, X-Partner-Key');
+  res.json({ partner_id: p.partnerId, name: p.name, customization: p.customization });
+});
+
+// @deprecated Усе нижче — колишній віджет із перевіркою справ прямо на сайті партнера.
+// Старі копії скрипта з кешу отримують коротку відмову без запитів до бази.
+router.use((req, res, next) => {
+  if (telegramBotConfig.legacyGamification) return next();
+  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+  res.setHeader('Vary', 'Origin');
+  res.status(410).json({ error: 'retired', message: 'Перевірка справ тепер на сайті Блукача. Оновіть сторінку.' });
 });
 
 // ---------- SESSION ----------

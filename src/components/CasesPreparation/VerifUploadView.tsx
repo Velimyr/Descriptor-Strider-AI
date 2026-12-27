@@ -1,3 +1,4 @@
+// @deprecated Прибрано з інтерфейсів, код лишено.
 import React, { useState } from 'react';
 import { Upload, Loader2, Wand2 } from 'lucide-react';
 import { tgApi } from '../../services/telegramApi';
