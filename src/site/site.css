@@ -137,8 +137,6 @@ body { margin: 0; background: var(--bg); }
 .site nav a[aria-current] { background: var(--on-sky); color: var(--sky1); font-weight: 600; }
 .site nav .narrow { display: none; }
 .site nav .badge { margin-left: auto; min-width: 22px; padding: 0 6px; border-radius: 99px; background: var(--star); color: var(--sky1); font-size: 13px; text-align: center; }
-.site .side .foe { margin: 18px 28px 0; font-size: 14px; font-weight: 600; text-decoration: none; }
-.site .foe .bar { margin-top: 6px; background: var(--sky-hover); }
 .site .side .land { flex: 1 1 0; min-height: 0; margin: 8px 0 0; }
 .site .page { width: 100%; max-width: 940px; margin-inline: auto; padding: 40px clamp(20px, 4vw, 56px) 72px; }
 .site .page.check { max-width: 1360px; }
@@ -318,7 +316,7 @@ body { margin: 0; background: var(--bg); }
   .site nav .narrow { display: inline; }
   .site nav a[aria-current] { background: none; color: var(--main); }
   /* Сім пунктів унизу не вміщаються; на правила ведуть «Бали» й картка справи. */
-  .site nav a[href='#/rules'], .site .side .foe, .site .side .land { display: none; }
+  .site nav a[href='#/rules'], .site .side .land { display: none; }
   .site nav .badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 18px; padding: 0 4px; background: var(--main); color: var(--on-main); font-size: 11px; line-height: 18px; }
   .site .enemy, .site .nothing { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .site .enemy { padding: 16px; }

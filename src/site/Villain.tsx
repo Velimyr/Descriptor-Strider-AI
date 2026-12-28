@@ -7,7 +7,7 @@ import { Tip } from './Tip';
 
 type Notify = (t: string, tone?: 'ok' | 'warn') => void;
 
-export function HpBar({ hp, max }: { hp: number; max: number }) {
+function HpBar({ hp, max }: { hp: number; max: number }) {
   return (
     <div className="bar hp" role="meter" aria-label="Здоров’я архівного поганця" aria-valuemin={0} aria-valuemax={max} aria-valuenow={hp}>
       <i style={{ width: `${Math.max(hp > 0 ? 2 : 0, (hp / max) * 100)}%` }} />

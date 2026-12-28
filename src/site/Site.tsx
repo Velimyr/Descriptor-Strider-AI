@@ -5,7 +5,7 @@ import { ApiError, Me, SiteCase, api, session, setOnExpired } from './api';
 import { CheckScreen } from './Check';
 import { Login } from './Login';
 import { PointsScreen, ProfileScreen, ProgressScreen, RatingScreen, RulesScreen, num } from './Sections';
-import { HpBar, VillainScreen } from './Villain';
+import { VillainScreen } from './Villain';
 import { Mark, Scene } from './Scene';
 import { inTelegram, initData, setupTelegram } from './telegram';
 import { ThemeButton, setupTheme } from './theme';
@@ -126,12 +126,6 @@ export default function Site() {
             </a>
           ))}
         </nav>
-        {me?.villain && (
-          <a className="foe" href="#/villain">
-            <span>{me.villain.name}</span>
-            <HpBar hp={me.villain.hp} max={me.villain.max_hp} />
-          </a>
-        )}
         <ThemeButton />
         <div className="land"><Scene sky={false} /></div>
       </header>
