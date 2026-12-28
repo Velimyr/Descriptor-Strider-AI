@@ -219,6 +219,8 @@ export interface BotUser {
   sendHardCases: boolean;
   // Картки ШІ-перевірки без таблиці (старі версії Telegram). Немає поля = звичайні.
   plainCards?: boolean;
+  // Де перевіряти ШІ-справи: '' — ще не вибирали, 'asked' — розсилка вже питала.
+  checkPlace?: '' | 'asked' | 'bot' | 'site';
   casesSinceHardOffer: number;
 }
 
@@ -314,6 +316,8 @@ function mapUser(r: any): BotUser {
     geminiModel: (r.gemini_model || 'flash-lite') as GeminiModelChoice,
     sendHardCases: r.send_hard_cases === true,
     plainCards: r.plain_cards === true,
+    // Без колонки (міграцію ще не виконано) вибір не зберегти, тож і не питаємо.
+    checkPlace: (r.check_place ?? 'bot') as BotUser['checkPlace'],
     casesSinceHardOffer: Number(r.cases_since_hard_offer || 0),
   };
 }
@@ -773,6 +777,7 @@ export async function patchUser(tgId: string, patch: Partial<Omit<BotUser, 'rowI
   if (patch.geminiModel !== undefined) dbPatch.gemini_model = patch.geminiModel;
   if (patch.sendHardCases !== undefined) dbPatch.send_hard_cases = patch.sendHardCases;
   if (patch.plainCards !== undefined) dbPatch.plain_cards = patch.plainCards;
+  if (patch.checkPlace !== undefined) dbPatch.check_place = patch.checkPlace;
   if (patch.casesSinceHardOffer !== undefined) dbPatch.cases_since_hard_offer = patch.casesSinceHardOffer;
   if (Object.keys(dbPatch).length === 0) return;
   const { error } = await db().from(T.users).update(dbPatch).eq('tg_id', tgId);

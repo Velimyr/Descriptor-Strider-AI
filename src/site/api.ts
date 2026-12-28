@@ -16,7 +16,7 @@ export interface Me {
   ready: number;   // бонуси, які ще не ввімкнено
 }
 export interface Points {
-  pending_cases: number; pending_points: number; old_pending: number;
+  pending_cases: number; pending_points: number;
   recent: Array<{
     title: string; number: string; kind: AnswerKind; points: number; damage: number | null; is_case: boolean;
     diffs: Array<{ label: string; mine: string; final: string }>;

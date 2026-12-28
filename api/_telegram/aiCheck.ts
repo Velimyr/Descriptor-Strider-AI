@@ -12,8 +12,8 @@ import { EMPTY_MARK, canBeEmpty, emptyQuestion, isBlank, isMarkedEmpty, markBlan
 import {
   AiAction, AiCase, AiMy, AiSubmitResult, alignCase, getAiMy, hasOpenAiDescriptions, nextAiCase, submitAiCase,
 } from '../_core/aiDescriptions.js';
-import { isCommentField } from '../_core/pendingPoints.js';
-import { BotSession, BotUser, setSession } from './storage.js';
+import { getUnconfirmedTotal, isCommentField } from '../_core/pendingPoints.js';
+import { BotSession, BotUser, patchUser, setSession } from './storage.js';
 import { siteUrl } from './botHost.js';
 import {
   RICH_PHOTO, answerCallbackQuery, editMessageText, richMessage, sendMessage, sendPhotoByFileId, sendRich, tg,
@@ -200,17 +200,32 @@ const NEXT_ROW = [{ text: T.aiNextButton, callback_data: 'ai:next', style: 'prim
 
 // ---------- видача ----------
 
-// Надсилає людині ШІ-справу. false — таких справ для неї немає.
-export async function dispatchAiCase(user: BotUser, openCaseId = ''): Promise<boolean> {
+// Надсилає людині ШІ-справу — карткою або кнопкою на міні-сайт. false — таких справ
+// для неї немає. scheduled — розсилка за розкладом, а не натискання людини.
+export async function dispatchAiCase(user: BotUser, openCaseId = '', scheduled = false): Promise<boolean> {
   let c: AiCase | null;
   try {
-    c = (await hasOpenAiDescriptions()) ? await nextAiCase(user.tgId) : null;
+    if (!(await hasOpenAiDescriptions())) return false;
+    // Хто не вибрав, де перевіряти, спершу вибирає; справа приходить одразу після цього.
+    // Розсилка питає один раз: хто не відповів, далі отримує картки, як і раніше.
+    const place = user.checkPlace ?? 'bot';
+    if (siteUrl() && (place === '' || (place === 'asked' && !scheduled))) {
+      if (scheduled) await patchUser(user.tgId, { checkPlace: 'asked' });
+      await sendMessage(user.tgId, T.placeAsk, { reply_markup: placeKeyboard(null, true) });
+      return true;
+    }
+    c = await nextAiCase(user.tgId);
   } catch (e: any) {
     // Збій тут не має відбирати в людини справи старих режимів.
     console.error('ai_next failed', user.tgId, e?.message || e);
     return false;
   }
   if (!c) return false;
+  // Справу вже закріплено за людиною: сайт відкриє саме її.
+  if (onSite(user)) {
+    await sendSiteLink(user.tgId, T.placeCase);
+    return true;
+  }
   if (c.first) {
     await sendMessage(user.tgId, T.aiIntro, {
       reply_markup: { inline_keyboard: [[{ text: T.aiRulesButton, callback_data: 'ai:rules' }]] },
@@ -220,6 +235,33 @@ export async function dispatchAiCase(user: BotUser, openCaseId = ''): Promise<bo
   }
   await sendCard(user.tgId, c, user.plainCards);
   return true;
+}
+
+// ---------- де перевіряти: бот чи міні-сайт ----------
+
+const onSite = (user: BotUser) => user.checkPlace === 'site' && !!siteUrl();
+
+const sendSiteLink = (chatId: ChatId, text: string) =>
+  sendMessage(chatId, text, {
+    reply_markup: { inline_keyboard: [[{ text: T.placeOpenButton, web_app: { url: `${siteUrl()}/` } }]] },
+  });
+
+// next — після вибору одразу дати справу (вибір із пропозиції, а не з налаштувань).
+export const placeKeyboard = (current: 'bot' | 'site' | null, next = false) => ({
+  inline_keyboard: (['bot', 'site'] as const).map(p => [{
+    text: `${current === p ? '✅ ' : ''}${p === 'bot' ? T.placeBot : T.placeSite}`,
+    callback_data: `settings:place:${p}${next ? ':next' : ''}`,
+  }]),
+});
+
+export async function savePlace(tgId: string, place: 'bot' | 'site'): Promise<void> {
+  await patchUser(tgId, { checkPlace: place });
+  // Кнопка біля поля вводу: міні-сайт одним натисканням. Не поставилась — є кнопка в повідомленні.
+  const menu_button = place === 'site'
+    ? { type: 'web_app', text: T.placeMenuButton, web_app: { url: `${siteUrl()}/` } }
+    : { type: 'default' };
+  await tg('setChatMenuButton', { chat_id: tgId, menu_button })
+    .catch(e => console.error('setChatMenuButton failed', e?.message || e));
 }
 
 export async function skipAiCase(tgId: string, session: BotSession): Promise<void> {
@@ -404,7 +446,8 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
 export async function handleAiText(chatId: ChatId, user: BotUser, session: BotSession, raw: string): Promise<void> {
   const c = sessionCase(session);
   if (!c || session.state !== 'editing' || !raw.trim() || raw.trim().startsWith('/')) {
-    await sendMessage(chatId, session.state === 'editing' ? T.aiNeedText : T.aiUseButtons);
+    if (session.state !== 'editing' && onSite(user)) await sendSiteLink(chatId, T.placeUseSite);
+    else await sendMessage(chatId, session.state === 'editing' ? T.aiNeedText : T.aiUseButtons);
     return;
   }
   // Значення поля — один рядок: переноси й подвійні пробіли лишаються від копіювання.
@@ -562,7 +605,7 @@ export function recentDiffs(r: AiMy['recent'][number]): Array<{ label: string; m
     .map(d => ({ label: d.q.label, mine: around(d.mine, d.final), final: around(d.final, d.mine) }));
 }
 
-function myRichHtml(my: AiMy): string {
+function myRichHtml(my: AiMy, pending: string): string {
   const rows = my.recent.map(r => {
     const note = !r.is_case ? T.aiMyNoCase : r.points < 0 && r.kind === 'no_case' ? T.aiMyWasCase : '';
     const dmg = r.damage === null || r.damage === undefined ? '' : `, шкода ${signed(Number(r.damage))}`;
@@ -576,7 +619,7 @@ function myRichHtml(my: AiMy): string {
   });
   return (
     `<h3>${T.aiMyHeader.replace(/<[^>]+>/g, '')}</h3>` +
-    (my.pending_cases > 0 ? `<p>${pendingLine(my)}</p>` : '') +
+    (pending ? `<p>${pending}</p>` : '') +
     (rows.length ? `<h5>${T.aiMyRecent}</h5><table bordered>${rows.join('')}</table>` : `<p>${T.aiMyEmpty}</p>`)
   );
 }
@@ -587,11 +630,12 @@ const caseNumber = (r: AiMy['recent'][number]) => {
 };
 
 export async function sendAiMy(chatId: ChatId, tgId: string, plain = false): Promise<void> {
-  const my = await getAiMy(tgId);
+  const [my, old] = await Promise.all([getAiMy(tgId), oldPending(tgId)]);
+  const pending = pendingLine(my, old);
   const reply_markup = { inline_keyboard: [[{ text: T.aiRulesButton, callback_data: 'ai:rules' }]] };
-  if (!plain && (await sendRich(chatId, myRichHtml(my), undefined, reply_markup))) return;
+  if (!plain && (await sendRich(chatId, myRichHtml(my, pending), undefined, reply_markup))) return;
   let body = T.aiMyHeader;
-  if (my.pending_cases > 0) body += `\n\n${pendingLine(my)}`;
+  if (pending) body += `\n\n${pending}`;
   if (!my.recent.length) body += `\n\n${T.aiMyEmpty}`;
   else body += `\n\n${T.aiMyRecent}`;
   for (const r of my.recent) {
@@ -611,5 +655,18 @@ export async function sendAiMy(chatId: ChatId, tgId: string, plain = false): Pro
   await sendMessage(chatId, body, { reply_markup });
 }
 
-export const pendingLine = (my: { pending_cases: number; pending_points: number }) =>
-  fmt(T.aiPendingLine, { cases: my.pending_cases, points: signed(Number(my.pending_points)) });
+type Pending = { points: number; cases: number };
+
+export const oldPending = (tgId: string): Promise<Pending | null> =>
+  getUnconfirmedTotal(tgId).catch(e => {
+    console.error('unconfirmed total failed', e?.message || e);
+    return null;
+  });
+
+// ШІ-перевірка й старі режими зберігаються окремо, а показуємо їх одним числом. Якщо
+// старих не прочитали, рядка немає: неповна сума вводила б в оману.
+export function pendingLine(my: AiMy, old: Pending | null): string {
+  if (!old || my.pending_cases + old.cases === 0) return '';
+  const points = Math.round((Number(my.pending_points) + old.points) * 100) / 100;
+  return fmt(T.unconfirmedLine, { points: signed(points), cases: my.pending_cases + old.cases });
+}

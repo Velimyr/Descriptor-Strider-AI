@@ -57,13 +57,8 @@ export function PointsScreen({ me }: { me: Me | null }) {
       {!data ? <Wait error={error} retry={retry} /> : (
         <>
           <h2>Ще не підтверджені</h2>
-          {data.pending_cases || data.old_pending ? (
-            <ul className="plain">
-              {data.pending_cases > 0 && (
-                <li>За ШІ-перевірку: <b>{signed(data.pending_points)}</b> (справ: {num(data.pending_cases)}). Ще можуть змінитися.</li>
-              )}
-              {data.old_pending > 0 && <li>За справи старого зразка: <b>{signed(data.old_pending)}</b></li>}
-            </ul>
+          {data.pending_cases > 0 ? (
+            <p><b>{signed(data.pending_points)}</b> (справ: {num(data.pending_cases)}). Ще можуть змінитися.</p>
           ) : <p className="muted">Усі ваші бали вже підтверджено.</p>}
           <h2>Останні перевірені справи</h2>
           {data.recent.length === 0 && <p className="muted">Остаточно перевірених справ ще немає.</p>}

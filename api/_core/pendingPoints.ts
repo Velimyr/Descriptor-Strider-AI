@@ -135,15 +135,19 @@ export async function recordPendingPoints(caseId: string, tgId: string, points: 
   if (error) throw error;
 }
 
-// Сума непідтверджених балів користувача.
-export async function getUnconfirmedTotal(tgId: string): Promise<number> {
+// Непідтверджені бали користувача за справи старих режимів і кількість цих справ.
+export async function getUnconfirmedTotal(tgId: string): Promise<{ points: number; cases: number }> {
   const { data, error } = await db()
     .from(T.caseConfirmations)
-    .select('points')
+    .select('case_id,points')
     .eq('tg_id', tgId)
     .eq('points_status', 'unconfirmed');
   if (error) throw error;
-  return (data || []).reduce((s: number, r: any) => s + Number(r.points || 0), 0);
+  const rows: any[] = data || [];
+  return {
+    points: rows.reduce((s, r) => s + Number(r.points || 0), 0),
+    cases: new Set(rows.map(r => r.case_id)).size,
+  };
 }
 
 // Розрахунок усіх непідтверджених учасників справи на момент закриття.

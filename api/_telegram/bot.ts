@@ -65,7 +65,6 @@ import { secretBoxReady } from './secretBox.js';
 import {
   recordPendingPoints,
   settleCaseAtClose,
-  getUnconfirmedTotal,
   getRecentForfeited,
   isCommentField,
   onlyCommentFieldChanged,
@@ -116,7 +115,10 @@ import {
   dispatchAiCase,
   handleAiCallback,
   handleAiText,
+  oldPending,
   pendingLine,
+  placeKeyboard,
+  savePlace,
   setMarkup,
   skipAiCase,
 } from './aiCheck.js';
@@ -278,6 +280,7 @@ function settingsMenuKeyboard(): any {
           ]
         : []),
       [{ text: T.keywordsButton, callback_data: 'settings:keywords' }],
+      ...(siteUrl() ? [[{ text: T.placeButton, callback_data: 'settings:place' }]] : []),
       [{ text: T.cardsButton, callback_data: 'settings:cards' }],
     ],
   };
@@ -1500,6 +1503,24 @@ async function handleCallback(cb: any) {
       }
       return;
     }
+    // --- Де перевіряти справи: бот чи міні-сайт ---
+    if (action === 'place' && siteUrl()) {
+      const current = user.checkPlace === 'site' ? 'site' : 'bot';
+      await sendMessage(chatId, fmt(T.placeTitle, { current: current === 'site' ? T.placeSite : T.placeBot }), {
+        reply_markup: placeKeyboard(current),
+      });
+      return;
+    }
+    const placeMatch = /^place:(bot|site)(:next)?$/.exec(action);
+    if (placeMatch && siteUrl()) {
+      const place = placeMatch[1] as 'bot' | 'site';
+      await savePlace(tgId, place);
+      const saved = place === 'site' ? T.placeSavedSite : T.placeSavedBot;
+      // Питання зникає разом із кнопками: вибір уже зроблено.
+      await editMessageText(chatId, messageId, saved).catch(() => sendMessage(chatId, saved));
+      if (placeMatch[2]) await cmdNext(chatId, tgId, cbSession);
+      return;
+    }
     // --- Вигляд карток ШІ-перевірки: таблиця або фото з підписом ---
     if (action === 'cards' || action === 'cards:rich' || action === 'cards:plain') {
       let plain = !!user.plainCards;
@@ -2100,19 +2121,17 @@ async function cmdStats(chatId: number, tgId: string, user: BotUser) {
   }
   // Непідтверджені бали + вхід до списку справ без балів.
   const [unconfirmed, ai] = await Promise.all([
-    getUnconfirmedTotal(tgId).catch(() => 0),
+    oldPending(tgId),
     getAiMy(tgId).catch(e => {
       console.error('ai_my failed', e?.message || e);
       return null;
     }),
   ]);
-  if (ai && ai.pending_cases > 0) body += '\n' + pendingLine(ai);
   if (ai && (ai.pending_cases > 0 || ai.recent.length > 0)) {
     rows.push([{ text: T.aiMyButton, callback_data: 'ai:my' }]);
   }
-  if (unconfirmed > 0) {
-    body += '\n' + fmt(T.unconfirmedLine, { points: Math.round(unconfirmed * 100) / 100 });
-  }
+  const pending = ai && pendingLine(ai, unconfirmed);
+  if (pending) body += `\n${pending}`;
   rows.push([{ text: T.nopointsButton, callback_data: 'nopoints' }]);
   if (LEGACY) rows.push([{ text: T.puzzleResultsButton, callback_data: 'puzzle:me' }]);
   await sendMessage(chatId, body, { reply_markup: { inline_keyboard: rows } });
@@ -2775,7 +2794,7 @@ export async function dispatchCaseToUser(
   if (tryAi) {
     const u = await getUser(tgId);
     if (!u || u.banned || (!ignorePaused && u.status !== 'active')) return false;
-    if (await dispatchAiCase(u)) return true;
+    if (await dispatchAiCase(u, '', !ignorePaused)) return true;
   }
   // Паралельні незалежні читання.
   const [user, next, questions] = await Promise.all([

@@ -40,6 +40,10 @@ alter table botdev_users add column if not exists cases_since_hard_offer integer
 -- Картки ШІ-перевірки без таблиці: для старих версій Telegram, що не показують rich-повідомлень.
 alter table botdev_users add column if not exists plain_cards boolean not null default false;
 
+-- Де людина перевіряє справи: 'bot' — картки в чаті, 'site' — міні-сайт у Telegram.
+-- '' — ще не вибирала, 'asked' — розсилка вже пропонувала вибрати (картки поки в чаті).
+alter table botdev_users add column if not exists check_place text not null default '';
+
 create table if not exists botdev_integrity_reviews (
   case_id          text        not null,
   first_tg_id      text        not null,

@@ -51,6 +51,10 @@ alter table bot_users add column if not exists cases_since_hard_offer integer no
 -- Картки ШІ-перевірки без таблиці: для старих версій Telegram, що не показують rich-повідомлень.
 alter table bot_users add column if not exists plain_cards boolean not null default false;
 
+-- Де людина перевіряє справи: 'bot' — картки в чаті, 'site' — міні-сайт у Telegram.
+-- '' — ще не вибирала, 'asked' — розсилка вже пропонувала вибрати (картки поки в чаті).
+alter table bot_users add column if not exists check_place text not null default '';
+
 -- Журнал рішень адміна по парах різночитань ("Перевірка доброчесності").
 -- Пара ідентифікується справою + двома tg_id у відсортованому порядку (щоб
 -- (A,B) і (B,A) трактувались як одна пара). action: penalized — комусь зняли бали;

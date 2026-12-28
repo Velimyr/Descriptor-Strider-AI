@@ -231,11 +231,11 @@ router.post('/answer', authed(async (req, res, u) => {
 // ---------- бали ----------
 
 router.get('/points', authed(async (_req, res, u) => {
-  const [my, old] = await Promise.all([getAiMy(u.tgId), getUnconfirmedTotal(u.tgId).catch(() => 0)]);
+  const [my, old] = await Promise.all([getAiMy(u.tgId), getUnconfirmedTotal(u.tgId)]);
   res.json({
-    pending_cases: my.pending_cases,
-    pending_points: Number(my.pending_points),
-    old_pending: Math.round(old * 100) / 100,
+    // Зберігаються окремо, показуємо разом.
+    pending_cases: my.pending_cases + old.cases,
+    pending_points: Math.round((Number(my.pending_points) + old.points) * 100) / 100,
     recent: my.recent.map(r => {
       const no = r.questions.findIndex(q => q.role === 'order_no' || q.role === 'case_no');
       return {
