@@ -26,17 +26,19 @@ export function isBlank(f: FieldInfo, value: string): boolean {
   return isRequired(f) ? !/[\p{L}\p{N}]/u.test(value) : !value.trim();
 }
 
-export const blankFields = <F extends FieldInfo>(fields: F[], answers: string[]): F[] =>
-  fields.filter((f, i) => isBlank(f, answers[i] ?? ''));
-
-// Чому справу не можна зберегти; '' — можна. Вміщається у відповідь на натискання (200 символів).
-export function blankMessage(fields: FieldInfo[], answers: string[]): string {
-  const blank = blankFields(fields, answers);
-  if (blank.length === 0) return '';
-  const tail = blank.every(isRequired) ? 'Впишіть текст: порожнім це лишити не можна.'
-    : 'Впишіть текст або позначте «Поле порожнє».';
-  let names = blank.map(f => f.label).join(', ');
-  const room = 200 - tail.length - 'Не заповнено: . '.length;
-  if (names.length > room) names = `${names.slice(0, room - 1)}…`;
-  return `Не заповнено: ${names}. ${tail}`;
+// Без номера й назви справу не зберегти; '' — усе є. Вміщається у відповідь на натискання (200 символів).
+export function requiredMessage(fields: FieldInfo[], answers: string[]): string {
+  const names = fields.filter((f, i) => isRequired(f) && isBlank(f, answers[i] ?? '')).map(f => f.label).join(', ');
+  return names && `Не заповнено: ${names.length > 130 ? `${names.slice(0, 129)}…` : names}. Впишіть текст: порожнім це лишити не можна.`;
 }
+
+// Решту незаповнених полів перед збереженням перепитуємо; '' — питати нема про що.
+export function emptyQuestion(fields: FieldInfo[], answers: string[]): string {
+  const names = fields.filter((f, i) => canBeEmpty(f) && isBlank(f, answers[i] ?? '')).map(f => f.label);
+  return names.length === 0 ? ''
+    : `Не заповнено: ${names.join(', ')}. На картинці там справді нічого немає?`;
+}
+
+// Відповідь «так, порожні»: позначка в кожному незаповненому полі.
+export const markBlanks = (fields: FieldInfo[], answers: string[]): string[] =>
+  fields.map((f, i) => (canBeEmpty(f) && isBlank(f, answers[i] ?? '') ? EMPTY_MARK : answers[i] ?? ''));

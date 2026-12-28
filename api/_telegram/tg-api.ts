@@ -51,11 +51,7 @@ export async function sendRich(
   try {
     await tg('sendRichMessage', {
       chat_id: chatId,
-      rich_message: {
-        html,
-        ...(photo ? { media: [{ id: 'photo', media: { type: 'photo', media: photo } }] } : {}),
-        skip_entity_detection: true,
-      },
+      rich_message: richMessage(html, photo),
       reply_markup,
     });
     return true;
@@ -65,6 +61,11 @@ export async function sendRich(
     return false;
   }
 }
+export const richMessage = (html: string, photo?: string) => ({
+  html,
+  ...(photo ? { media: [{ id: 'photo', media: { type: 'photo', media: photo } }] } : {}),
+  skip_entity_detection: true,
+});
 export const RICH_PHOTO = '<img src="tg://photo?id=photo"/>';
 
 // Telegram дозволяє ~1 повідомлення/сек у канал. Тримаємо мін. інтервал щоб

@@ -3,25 +3,25 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'reac
 import { Ban, Check as CheckIcon, ExternalLink, Minus, Pencil, Plus, RotateCcw, SkipForward } from 'lucide-react';
 import { AnswerKind, AnswerResult, ApiError, SiteCase, api, storage } from './api';
 import { wordDiff } from '../lib/wordDiff';
-import { EMPTY_MARK, blankMessage, canBeEmpty, isBlank, isMarkedEmpty, unmark } from '../lib/emptyField';
+import { canBeEmpty, emptyQuestion, isBlank, isMarkedEmpty, markBlanks, requiredMessage, unmark } from '../lib/emptyField';
 import { Scene } from './Scene';
 import { openExternal } from './telegram';
 
 // Однакові з ботом відповіді на дію (aiToast* у src/telegram-bot/config.ts).
 const DONE: Record<AnswerKind, string> = {
-  ok: 'Прийнято: усе вірно',
-  edit: 'Виправлення збережено. Бали зарахуються, коли справу перевірять інші',
-  no_case: 'Прийнято: це не справа',
-  skip: 'Пропущено',
+  ok: 'Ви підтвердили справу: усе вірно',
+  edit: 'Ви підтвердили справу з виправленнями. Бали зарахуються, коли її перевірять інші',
+  no_case: 'Ви відповіли: це не справа',
+  skip: 'Справу пропущено',
 };
 const SAME_TEXT =
-  'Збережено. Літери й цифри в тексті не змінилися, тож зараховано як «Усе вірно»';
+  'Ви підтвердили справу. Літери й цифри не змінилися, тож зараховано як «Усе вірно»';
 const REFUSED: Record<string, string> = {
   duplicate: 'Ви вже відповіли на цю справу',
   closed: 'Цю справу вже перевірили інші. Відповідь не зарахована',
   stale: 'Хтось щойно змінив цей текст. Ваша відповідь на стару версію не зарахована',
   empty: 'Тексту немає. Внесіть його або натисніть «Це не справа»',
-  blank: 'Не всі поля заповнено. Впишіть текст або позначте «Поле порожнє»',
+  blank: 'Не всі поля заповнено. Оновіть сторінку й спробуйте ще раз',
   gone: 'Цю справу прибрали з перевірки',
 };
 
@@ -60,23 +60,18 @@ function Field({ field, before, value, onChange, inputRef, disabled, missing }: 
       <div className="label">
         <label htmlFor={id}>{field.label}</label>
         {field.comment && <em>на бали не впливає</em>}
-        {canBeEmpty(field) && (
-          <label className="tick">
-            <input type="checkbox" checked={empty} disabled={disabled}
-              onChange={e => onChange(e.target.checked ? EMPTY_MARK : was)} />
-            Поле порожнє
-          </label>
-        )}
       </div>
       <textarea
         ref={el => { own.current = el; if (inputRef) inputRef.current = el; }}
         id={id} rows={1} value={text} placeholder={empty ? 'порожнє' : ''} aria-invalid={missing || undefined} maxLength={2000} disabled={disabled} spellCheck={false}
         autoCapitalize="off" autoCorrect="off"
-        onChange={e => onChange(e.target.value.replace(/\n/g, ' '))}
+        onChange={e => {
+          const v = e.target.value.replace(/\n/g, ' ');
+          // Стерли вписане — повертається позначка, з якою поле прийшло.
+          onChange(!v.trim() && isMarkedEmpty(before) ? before : v);
+        }}
       />
-      {missing && (
-        <span className="need">{canBeEmpty(field) ? 'Впишіть текст або позначте «Поле порожнє»' : 'Впишіть текст: це поле не може бути порожнім'}</span>
-      )}
+      {missing && <span className="need">Впишіть текст: це поле не може бути порожнім</span>}
       {changed && was !== text && (
         <span className="before">
           Було: {!was ? 'порожньо' : wordDiff(was, text).before.map((p, i) => (
@@ -142,6 +137,7 @@ function CaseCard({ c, busy, error, onAnswer }: {
   const [values, setValues] = useState<string[]>(() => startValues(c));
   const [tall, setTall] = useState(false);
   const [tried, setTried] = useState(false);   // спробували зберегти: показуємо, чого бракує
+  const [asking, setAsking] = useState(false); // питаємо, чи незаповнені поля справді порожні
   const form = useRef<any>(null);
   const firstField = useRef<any>(null);
   const edited = values.some((v, i) => clean(v) !== clean(before[i]));
@@ -151,20 +147,27 @@ function CaseCard({ c, busy, error, onAnswer }: {
 
   const update = (next: string[]) => {
     setValues(next);
+    setAsking(false);
     storage.set(DRAFT_KEY, JSON.stringify({ id: draftId(c), values: next }));
   };
-  const blank = blankMessage(c.fields, values);
-  const hasBlank = c.fields.some((f, i) => canBeEmpty(f) && isBlank(f, values[i]));
+  const missing = requiredMessage(c.fields, values);
+  const question = emptyQuestion(c.fields, values);
   const main = () => {
     if (busy) return;
-    if (blank && (edited || hasText)) {
+    if (missing && (edited || hasText)) {
       setTried(true);
       // Перше незаповнене поле може бути за межами екрана.
       requestAnimationFrame(() => form.current?.querySelector('.missing')?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }));
       return;
     }
+    if (question && (edited || hasText)) return setAsking(true);
     if (edited) onAnswer('edit', values.map(clean));
     else if (hasText) onAnswer('ok');
+  };
+  const fillBlank = () => {
+    setAsking(false);
+    const at = c.fields.findIndex((f, i) => canBeEmpty(f) && isBlank(f, values[i]));
+    form.current?.querySelectorAll('textarea')[at]?.focus();
   };
   const focusText = () => {
     // Найчастіше помилка в назві, тож курсор ставимо туди.
@@ -180,27 +183,36 @@ function CaseCard({ c, busy, error, onAnswer }: {
       <Picture c={c} onShape={setTall} />
       <div className="work" ref={form}>
         <p className="hint">
-          {textEdited ? 'Перевірте свої виправлення ще раз і збережіть.'
+          {textEdited ? 'Перевірте свої виправлення ще раз і підтвердіть справу.'
             : hasText ? 'Порівняйте текст із картинкою. Помилку виправте просто в полі.'
               : 'ШІ не прочитав цю картинку. Внесіть текст самі або натисніть «Це не справа».'}
-          {hasBlank && ' Порожнє поле заповніть з картинки. Якщо й там нічого немає, позначте «Поле порожнє».'}
         </p>
         {c.fields.map((f, i) => (
           <Field key={i} field={f} before={before[i]} value={values[i]} disabled={busy}
-            missing={tried && isBlank(f, values[i])}
+            missing={tried && !canBeEmpty(f) && isBlank(f, values[i])}
             inputRef={i === titleIndex ? firstField : undefined}
             onChange={(v: string) => update(values.map((x, j) => (j === i ? v : x)))} />
         ))}
-        {(error || (tried && blank)) && <p className="error" role="alert">{error || blank}</p>}
+        {(error || (tried && missing)) && <p className="error" role="alert">{error || missing}</p>}
+        {asking && question ? (
+          <div className="ask">
+            <p role="alert">{question}</p>
+            <div className="actions">
+              <button className="btn main" disabled={busy}
+                onClick={() => onAnswer('edit', markBlanks(c.fields, values.map(clean)))}><CheckIcon size={20} /> Так, порожні. Підтвердити справу</button>
+              <button className="btn" disabled={busy} onClick={fillBlank}><Pencil size={18} /> Ні, впишу</button>
+            </div>
+          </div>
+        ) : (
         <div className="actions">
           {edited ? (
             <>
-              <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> {textEdited || !hasText ? 'Зберегти виправлення' : 'Усе вірно'}</button>
+              <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> {textEdited || !hasText ? 'Зберегти й підтвердити справу' : 'Усе вірно, підтвердити справу'}</button>
               <button className="btn" disabled={busy} onClick={() => update(before)}><RotateCcw size={18} /> Скинути</button>
             </>
           ) : (
             <>
-              {hasText && <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> Усе вірно</button>}
+              {hasText && <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> Усе вірно, підтвердити справу</button>}
               <button className={`btn${hasText ? '' : ' main'}`} disabled={busy} onClick={focusText}>
                 <Pencil size={18} /> {hasText ? 'Виправити' : 'Внести текст'}
               </button>
@@ -209,6 +221,7 @@ function CaseCard({ c, busy, error, onAnswer }: {
           <button className="btn no" disabled={busy} onClick={() => onAnswer('no_case')}><Ban size={18} /> Це не справа</button>
           <button className="btn quiet" disabled={busy} onClick={() => onAnswer('skip')}><SkipForward size={18} /> Пропустити</button>
         </div>
+        )}
       </div>
     </div>
   );

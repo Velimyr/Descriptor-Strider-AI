@@ -117,6 +117,7 @@ import {
   handleAiCallback,
   handleAiText,
   pendingLine,
+  setMarkup,
   skipAiCase,
 } from './aiCheck.js';
 import { handleVillainCallback, sendVillain } from './villain.js';
@@ -1307,6 +1308,12 @@ async function handleCallback(cb: any) {
     return;
   }
 
+  // «Наступна справа» під завершеною карткою — те саме, що «Нова справа» в меню.
+  if (data === 'ai:next' && cbUser) {
+    await Promise.all([answerCallbackQuery(cb.id), setMarkup(chatId, messageId, { inline_keyboard: [] })]);
+    await cmdNext(chatId, tgId, cbSession);
+    return;
+  }
   // Картки ШІ-перевірки.
   if (data.startsWith('ai:')) {
     if (!cbUser) await answerCallbackQuery(cb.id);
