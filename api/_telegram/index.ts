@@ -1128,10 +1128,10 @@ const AI_ERRORS: Record<string, string> = {
   has_checks: 'Опис уже перевіряють, тому змінити це не можна: бали рахувалися б по-різному.',
   enabled: 'Спершу вимкніть опис.',
   text_busy: 'Цей текст належить справі, яку вже перевіряють.',
-  defeated: 'Цього поганця вже переможено.',
-  low_hp: 'Стільки шкоди поганцю вже завдано. Вкажіть більше здоров’я.',
-  has_active: 'Спершу треба перемогти нинішнього поганця.',
-  not_queued: 'Прибрати можна лише поганця, який ще в черзі.',
+  defeated: 'Цього архівного поганця вже переможено.',
+  low_hp: 'Стільки шкоди архівному поганцю вже завдано. Вкажіть більше здоров’я.',
+  has_active: 'Спершу треба перемогти нинішнього архівного поганця.',
+  not_queued: 'Прибрати можна лише архівного поганця, який ще в черзі.',
   in_rewards: 'Цей бонус є в нагородах. Спершу приберіть його звідти.',
 };
 
@@ -1263,9 +1263,9 @@ router.post('/admin/villains', aiRoute(async req => {
   const { saveVillain } = await import('../_core/villains.js');
   const b = req.body || {};
   const name = textOf(b.name, 60);
-  if (!name) throw badRequest('Вкажіть ім’я поганця');
+  if (!name) throw badRequest('Вкажіть ім’я архівного поганця');
   const maxHp = countOf(b.max_hp, 'Здоров’я');
-  if (!maxHp) throw badRequest('Вкажіть здоров’я поганця');
+  if (!maxHp) throw badRequest('Вкажіть здоров’я архівного поганця');
   const rewards = (Array.isArray(b.rewards) ? b.rewards : []).slice(0, 50).map((r: any) => {
     const from = countOf(r?.from, 'Місце') || 1;
     const to = countOf(r?.to, 'Місце');

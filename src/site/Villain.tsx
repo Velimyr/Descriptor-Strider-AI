@@ -8,7 +8,7 @@ type Notify = (t: string, tone?: 'ok' | 'warn') => void;
 
 export function HpBar({ hp, max }: { hp: number; max: number }) {
   return (
-    <div className="bar hp" role="meter" aria-label="Здоров’я поганця" aria-valuemin={0} aria-valuemax={max} aria-valuenow={hp}>
+    <div className="bar hp" role="meter" aria-label="Здоров’я архівного поганця" aria-valuemin={0} aria-valuemax={max} aria-valuenow={hp}>
       <i style={{ width: `${Math.max(hp > 0 ? 2 : 0, (hp / max) * 100)}%` }} />
     </div>
   );
@@ -92,7 +92,7 @@ export function VillainScreen({ notify, onChanged }: { notify: Notify; onChanged
           </div>
         </section>
       ) : (
-        <p>{data.defeated.length ? 'Усіх архівних поганців переможено! Новий з’явиться згодом.' : 'Поганець ще не з’явився.'} Бали за перевірку справ нараховуються як завжди.</p>
+        <p>{data.defeated.length ? 'Усіх архівних поганців переможено! Новий з’явиться згодом.' : 'Архівний поганець ще не з’явився.'} Бали за перевірку справ нараховуються як завжди.</p>
       )}
 
       {v && (
@@ -111,7 +111,7 @@ export function VillainScreen({ notify, onChanged }: { notify: Notify; onChanged
 
       <h2>Мої бонуси</h2>
       {data.bonuses.length === 0
-        ? <p className="muted">Бонусів поки немає. Їх отримують за перемогу над поганцем.</p>
+        ? <p className="muted">Бонусів поки немає. Їх отримують за перемогу над архівним поганцем.</p>
         : (
           <>
             <p className="muted">Час починає йти, коли ви вмикаєте бонус.</p>

@@ -140,12 +140,12 @@ export const VillainsView: React.FC = () => {
         <h3 className="font-bold">Зараз б’ємося</h3>
         {active ? card(active) : (
           <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded p-3">
-            Активного поганця немає. Шкода від описів, які закриють зараз, згорить: ні нагород, ні місць за неї не буде.
-            {queue.length > 0 ? ' Почніть боротьбу з поганцем із черги.' : ' Додайте поганця.'}
+            Активного архівного поганця немає. Шкода від описів, які закриють зараз, згорить: ні нагород, ні місць за неї не буде.
+            {queue.length > 0 ? ' Почніть боротьбу з архівним поганцем із черги.' : ' Додайте архівного поганця.'}
           </p>
         )}
         {active && queue.length === 0 && (
-          <p className="text-sm text-amber-800">Черга порожня: після перемоги наступного поганця не буде.</p>
+          <p className="text-sm text-amber-800">Черга порожня: після перемоги наступного архівного поганця не буде.</p>
         )}
         <p className="text-xs text-slate-500">
           Чекає на удар у відкритих описах: {ukNum(data.charging)}.
@@ -163,7 +163,7 @@ export const VillainsView: React.FC = () => {
           <span className="flex gap-1 ml-auto">
             {!active && (
               <button className={btnMain} disabled={busy} onClick={() => {
-                if (window.confirm(`Почати боротьбу з «${v.name}»? Учасники побачать цього поганця одразу.`)) {
+                if (window.confirm(`Почати боротьбу з «${v.name}»? Учасники побачать цього архівного поганця одразу.`)) {
                   run(() => tgApi.startVillain(v.id), `«${v.name}» виходить на бій.`);
                 }
               }}><Play size={14} /> Почати</button>
@@ -284,7 +284,7 @@ const VillainForm: React.FC<{
         onSave({ id: v.id, name: v.name, description: v.description, photo: v.photo, max_hp: v.max_hp, rewards: v.rewards });
       }}
     >
-      <h3 className="font-bold">{v.id ? 'Змінити поганця' : 'Новий поганець'}</h3>
+      <h3 className="font-bold">{v.id ? 'Змінити архівного поганця' : 'Новий архівний поганець'}</h3>
       <div className="grid sm:grid-cols-2 gap-4">
         <Field label="Ім’я">
           <input id="villain-name" className={input} value={v.name} maxLength={60} required onChange={e => setV({ ...v, name: e.target.value })} />

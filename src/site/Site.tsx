@@ -13,9 +13,10 @@ import './site.css';
 
 setupTheme();
 
-const PAGES = [
+// short — підпис для вузького меню на телефоні.
+const PAGES: Array<{ id: string; label: string; short?: string; icon: typeof Star }> = [
   { id: 'check', label: 'Перевірка', icon: ScanText },
-  { id: 'villain', label: 'Поганець', icon: Swords },
+  { id: 'villain', label: 'Архівний поганець', short: 'Поганець', icon: Swords },
   { id: 'points', label: 'Бали', icon: Star },
   { id: 'rating', label: 'Рейтинг', icon: Trophy },
   { id: 'progress', label: 'Прогрес', icon: ChartNoAxesColumn },
@@ -111,16 +112,16 @@ export default function Site() {
   return (
     <div className="site app">
       <header className="side">
-        <a className="brand" href="#/check"><Mark size={52} />Блукач</a>
+        <a className="brand" href="#/check"><Mark size={58} /><span>Описовий Блукач</span></a>
         {me && (
           <a className="score" href="#/points" title="Мої бали">
             <b>{num(me.month)}</b> <span>балів за місяць</span>
           </a>
         )}
         <nav aria-label="Розділи">
-          {PAGES.map(({ id, label, icon: Icon }) => (
+          {PAGES.map(({ id, label, short, icon: Icon }) => (
             <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : undefined}>
-              <Icon size={22} /><span>{label}</span>
+              <Icon size={22} /><span className={short && 'wide'}>{label}</span>{short && <span className="narrow">{short}</span>}
               {id === 'villain' && !!me?.ready && <b className="badge" title="Бонуси, які можна ввімкнути">{me.ready}</b>}
             </a>
           ))}

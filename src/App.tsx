@@ -1384,7 +1384,7 @@ export default function App() {
                 className="absolute inset-0 w-full h-full object-contain" 
               />
             </div>
-            <h1 className="font-bold text-xl tracking-tight">Блукач Описами</h1>
+            <h1 className="font-bold text-xl tracking-tight">Описовий Блукач</h1>
           </div>
           
           <button 
