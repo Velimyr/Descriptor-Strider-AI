@@ -13,7 +13,7 @@ import {
   tgApi,
 } from '../../services/telegramApi';
 import { LinkPart, linkTexts } from '../../lib/aiLinking';
-import { AiTextFile, isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { AiTextFile, isCommentLabel, matchColumns, missingFields, onePerCase, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
 import { AiFieldsTable } from './AiFieldsTable';
 
 const MODE_LABEL: Record<string, string> = {
@@ -265,7 +265,7 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
   const onFile = async (f: File) => {
     setMsg('');
     try {
-      setFile({ name: f.name, data: parseAiTextFile(await f.text()) });
+      setFile({ name: f.name, data: onePerCase(parseAiTextFile(await f.text())) });
     } catch (e: any) {
       setFile(null);
       setMsg(`❌ ${f.name}: ${e.message}`);
@@ -279,7 +279,9 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
       if (settings) await tgApi.saveAiSettings(id, settings);
       const base = texts.reduce((m, t) => Math.max(m, t.ord + 1), 0);
       const payload = file.data.texts.map(t => ({
-        ...t,
+        source: t.source,
+        page: t.page,
+        box: t.box,
         ord: base + t.ord,
         answers: pickAnswers(t.answers, columns),
       }));
@@ -449,7 +451,7 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
               <Trash2 size={14} /> Прибрати тексти
             </button>
           )}
-          <span className="text-xs text-slate-500">Файл .json зі <a href="/#recognition" target="_blank" className="underline">сторінки розпізнавання</a> («Експорт проєкту»).</span>
+          <span className="text-xs text-slate-500">Файл .json цього опису з розпізнаними справами.</span>
         </div>
         {file && (
           <TextFilePanel

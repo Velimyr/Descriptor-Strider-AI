@@ -1,0 +1,399 @@
+// «Кілька описів»: адмін вибирає теку з PDF і файлами ШІ, адмінка складає пари,
+// перевіряє їх і заливає описи чергою. Нові описи лишаються прихованими.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as pdfjs from 'pdfjs-dist';
+import { tgApi } from '../../services/telegramApi';
+import { AiTextFile, isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { caseText, fundOpys, type AiLayer } from '../../lib/aiZones';
+import { baseState, bulkCases, keyFromName, layerOf, remaining, type BulkCase, type InBase } from '../../lib/bulkUpload';
+import { cropCase, renderPageToDataUrl } from '../../lib/caseImage';
+import { AiFieldsTable } from './AiFieldsTable';
+
+type Status = 'ready' | 'blocked' | 'running' | 'done' | 'stopped' | 'error';
+
+interface Item {
+  code: string;            // «442-369»
+  archive: string;
+  json: File;
+  data: AiTextFile | null;
+  cases: number;
+  doubt: number;
+  pdf: File | null;
+  picked: boolean;
+  status: Status;
+  note: string;
+  done: number;
+}
+
+const STATUS: Record<Status, [string, string]> = {
+  ready: ['готовий', 'text-slate-700'],
+  blocked: ['не заливаємо', 'text-slate-500'],
+  running: ['заливаю', 'text-indigo-700'],
+  done: ['залито', 'text-emerald-700'],
+  stopped: ['зупинено', 'text-amber-800'],
+  error: ['помилка', 'text-rose-700'],
+};
+
+// Опис заливати не можна, і повторна спроба цього не змінить.
+class Refused extends Error {}
+
+const btn = 'px-3 py-1.5 text-sm rounded border bg-white hover:bg-slate-50 disabled:opacity-50';
+
+export const BulkUploadPanel: React.FC = () => {
+  const [items, setItems] = useState<Item[]>([]);
+  const [pdfs, setPdfs] = useState<Map<string, File>>(new Map());
+  const [base, setBase] = useState<InBase[]>([]);
+  const [archive, setArchive] = useState('');
+  const [needed, setNeeded] = useState(2);
+  const [show, setShow] = useState<boolean[]>([]);
+  const [score, setScore] = useState<boolean[]>([]);
+  const [reading, setReading] = useState('');
+  const [running, setRunning] = useState(false);
+  const [msg, setMsg] = useState('');
+  const stopRef = useRef(false);
+  const lockRef = useRef(false);
+
+  useEffect(() => {
+    if (!running) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [running]);
+
+  const patch = (code: string, p: Partial<Item>) => setItems(prev => prev.map(i => (i.code === code ? { ...i, ...p } : i)));
+  const archiveOf = (i: Item) => archive.trim() || i.archive;
+  const keyOf = (i: Item) => {
+    const [fund, opys] = i.code.split('-');
+    return { archive: archiveOf(i), fund, opys };
+  };
+
+  // Стан рядка: чого бракує або що вже є в базі.
+  const stateOf = (i: Item): { status: Status; note: string } => {
+    if (i.status !== 'ready') return { status: i.status, note: i.note };
+    if (!i.data) return { status: 'blocked', note: i.note };
+    if (!i.pdf) return { status: 'blocked', note: 'немає PDF цього опису' };
+    if (!archiveOf(i)) return { status: 'blocked', note: 'впишіть архів' };
+    const s = baseState(keyOf(i), base);
+    if (s.block) return { status: 'blocked', note: s.block };
+    return { status: 'ready', note: s.resume ? 'частину вже залито, продовжимо' : '' };
+  };
+
+  const addFiles = async (list: FileList | null) => {
+    const files = [...(list || [])].filter(f => !f.name.startsWith('.'));
+    if (files.length === 0 || lockRef.current) return;
+    lockRef.current = true;
+    setMsg('');
+    try {
+      const nextPdfs = new Map(pdfs);
+      let strange = 0;
+      for (const f of files.filter(x => /\.pdf$/i.test(x.name))) {
+        const code = fundOpys(f.name);
+        if (code) nextPdfs.set(code, f);
+        else strange++;
+      }
+      const next = new Map<string, Item>(items.map(i => [i.code, i] as [string, Item]));
+      const jsons = files.filter(f => /\.json$/i.test(f.name));
+      let skipped = 0;
+      const twice: string[] = [];
+      const seen = new Set<string>();
+      for (const [n, f] of jsons.entries()) {
+        setReading(`Читаю файли: ${n + 1} із ${jsons.length}`);
+        let raw: any;
+        const text = await f.text();
+        try { raw = JSON.parse(text); } catch { raw = null; }
+        const key = keyFromName(String(raw?.fail_commons || ''));
+        // У теці можуть лежати й інші .json — описом вважаємо лише файл зі своїм PDF і справами.
+        if (!key || !Array.isArray(raw?.spravy)) { skipped++; continue; }
+        const code = `${key.fund}-${key.opys}`;
+        if (seen.has(code)) { twice.push(code); continue; }
+        seen.add(code);
+        if (['running', 'done'].includes(next.get(code)?.status || '')) continue;
+        const item: Item = { code, archive: key.archive, json: f, data: null, cases: 0, doubt: 0, pdf: null, picked: true, status: 'ready', note: '', done: 0 };
+        try {
+          item.data = parseAiTextFile(text);
+          const cases = bulkCases(layerOf(f.name, item.data, [], []));
+          item.cases = cases.length;
+          item.doubt = cases.filter(c => c.items.some(x => x.box.aiDoubt)).length;
+          if (cases.length === 0) { item.data = null; item.note = 'у файлі немає справ'; }
+        } catch (e: any) {
+          item.note = e.message;
+        }
+        next.set(code, item);
+      }
+      const all = [...next.values()]
+        .map(i => ({ ...i, pdf: nextPdfs.get(i.code) || i.pdf }))
+        .sort((a, b) => a.code.localeCompare(b.code, 'uk', { numeric: true }));
+      setReading('Перевіряю, що вже є в базі');
+      setBase((await tgApi.descriptionRegistry()).descriptions);
+      setPdfs(nextPdfs);
+      setItems(all);
+      const cols = all.find(i => i.data)?.data?.columns;
+      if (cols && show.length === 0) {
+        setShow(cols.map((_, c) => all.some(i => (i.data?.columns[c].filled || 0) > 0)));
+        setScore(cols.map(c => !isCommentLabel(c.label)));
+      }
+      setMsg([
+        skipped ? `Файлів .json іншого формату пропущено: ${skipped}.` : '',
+        strange ? `PDF, у назві яких немає фонду й опису: ${strange}. Назвіть їх, наприклад, «f.0442op.0369.pdf».` : '',
+        twice.length ? `Опис трапився у двох файлах, узято перший: ${twice.join(', ')}.` : '',
+      ].filter(Boolean).join('\n'));
+    } catch (e: any) {
+      setMsg(`❌ ${e.message}`);
+    } finally {
+      setReading('');
+      lockRef.current = false;
+    }
+  };
+
+  const states = items.map(i => ({ i, ...stateOf(i) }));
+  const queue = states.filter(s => s.i.picked && ['ready', 'stopped', 'error'].includes(s.status) && s.i.data && s.i.pdf).map(s => s.i);
+  const queueCases = queue.reduce((n, i) => n + i.cases - i.done, 0);
+  const lonePdfs = [...pdfs.keys()].filter(k => !items.some(i => i.code === k));
+
+  // Поля однакові для всіх описів: у файлів цього формату ті самі колонки.
+  const fields = useMemo(() => {
+    const data = items.map(i => i.data).filter((d): d is AiTextFile => !!d);
+    if (data.length === 0) return null;
+    return {
+      columns: data[0].columns.map((c, k) => ({ ...c, filled: data.reduce((n, d) => n + d.columns[k].filled, 0) })),
+      texts: data[0].texts.filter(t => !t.skip),
+    };
+  }, [items]);
+
+  const uploadOne = async (item: Item, onCase: () => void): Promise<'done' | 'stopped'> => {
+    const key = keyOf(item);
+    const layer: AiLayer = layerOf(item.json.name, item.data!, show, score);
+    const cases = bulkCases(layer);
+    const st = await tgApi.descriptionUploadStatus(key.archive, key.fund, key.opys);
+    if (st.purged) throw new Refused('опис уже розпізнано й видалено з бази');
+    if (st.mode && st.mode !== 'ai_check') throw new Refused('опис уже в боті в старому режимі');
+    const todo = remaining(cases, st);
+    if (!todo) throw new Refused('у боті вже є інші справи цього опису. Щоб не було дублікатів, долийте решту вручну в «Нарізці й заливці»');
+    let done = cases.length - todo.length;
+    patch(item.code, { done });
+    if (todo.length === 0) return 'done';
+
+    const task = pdfjs.getDocument({ data: new Uint8Array(await item.pdf!.arrayBuffer()) });
+    try {
+      const doc = await task.promise;
+      const want = item.data!.pdfPages;
+      if (want && want !== doc.numPages) {
+        throw new Refused(`тексти зроблено з PDF на ${want} стор., а в цьому ${doc.numPages}. Зони лягли б не туди`);
+      }
+      const r = await tgApi.prepareDescription(key, 'ai_check', st.total === 0 ? needed : null);
+      if (r.spare_texts > 0) throw new Refused('в описі вже є ШІ-тексти без справ. Приберіть їх в «Описи й ШІ-тексти»');
+      let columns: number[];
+      if (r.questions.length === 0 || st.total === 0) {
+        const { columns: c, ...settings } = planFields(layer.columns, show, score);
+        await tgApi.saveAiSettings(r.id, settings);
+        columns = c;
+      } else {
+        const missing = missingFields(layer.columns, r.questions);
+        if (missing.length > 0) throw new Refused(`у файлі немає полів, які вже є в описі: ${missing.join(', ')}`);
+        columns = matchColumns(layer.columns, r.questions);
+      }
+
+      // Справи йдуть за сторінками, тож пам'ятаємо лише кілька останніх.
+      const cache = new Map<number, string>();
+      const getPage = async (p: number, fresh = false) => {
+        if (fresh || !cache.has(p)) {
+          cache.delete(p);
+          cache.set(p, await renderPageToDataUrl(doc, p, 'print'));
+          if (cache.size > 3) cache.delete(cache.keys().next().value!);
+        }
+        return cache.get(p)!;
+      };
+      for (const c of todo) {
+        if (stopRef.current) return 'stopped';
+        await uploadCase(item, key, layer, c, columns, await cropCase(c.items, getPage));
+        patch(item.code, { done: ++done });
+        onCase();
+      }
+      return 'done';
+    } finally {
+      await task.destroy();
+    }
+  };
+
+  const uploadCase = (item: Item, key: ReturnType<typeof keyOf>, layer: AiLayer, c: BulkCase, columns: number[], imageBase64: string) => {
+    const text = caseText(layer, c.items.map(({ page, box }) => ({ page, zone: box })));
+    const pages = [...new Set(c.items.map(x => x.page))];
+    return tgApi.uploadCase({
+      ...key,
+      imageBase64,
+      mime: 'image/jpeg',
+      sourcePdf: item.pdf!.name,
+      page: pages.length > 1 ? pages.join(',') : pages[0],
+      bbox: { groupId: c.gid, parts: c.items.map(({ page, box: { ai: _ai, aiDoubt: _doubt, ...box } }) => ({ page, ...box })) },
+      mode: 'ai_check',
+      ord: c.ord,
+      aiText: text
+        ? { answers: pickAnswers(text.answers, columns), page: text.page, box: text.box, link: text.doubt ? 'weak' : 'manual' }
+        : undefined,
+    });
+  };
+
+  const run = async () => {
+    if (lockRef.current || queue.length === 0) return;
+    if (!Number.isInteger(needed) || needed < 1 || needed > 10) return setMsg('❌ Кількість перевірок має бути від 1 до 10.');
+    if (!show.some((v, i) => v && score[i])) return setMsg('❌ Не вибрано жодного поля, за яке дають бали.');
+    if (!window.confirm(`Залити описів: ${queue.length}, справ: ${queueCases}?\n\nУчасники побачать кожен опис лише після того, як ви його ввімкнете.`)) return;
+    lockRef.current = true;
+    stopRef.current = false;
+    setRunning(true);
+    setMsg('');
+    let ok = 0;
+    let failed = 0;
+    let inRow = 0;   // помилки поспіль: схоже, що проблема не в описі, а в мережі чи сервері
+    try {
+      for (const item of queue) {
+        if (stopRef.current) break;
+        patch(item.code, { status: 'running', note: '' });
+        let error = '';
+        // Нова спроба сама бачить, що вже залито, і продовжує з того місця. Здаємося
+        // після трьох невдач поспіль, між якими не залилося жодної справи.
+        for (let fails = 0; fails < 3; ) {
+          try {
+            const r = await uploadOne(item, () => { fails = 0; });
+            patch(item.code, { status: r, note: '' });
+            if (r === 'done') ok++;
+            error = '';
+            break;
+          } catch (e: any) {
+            error = e?.message || String(e);
+            fails++;
+            if (stopRef.current || e instanceof Refused) break;
+            await new Promise(res => setTimeout(res, 3000 * fails));
+          }
+        }
+        if (error) {
+          failed++;
+          patch(item.code, { status: 'error', note: error });
+          if (++inRow === 3) {
+            setMsg('❌ Три описи поспіль не залилися, чергу зупинено. Натисніть «Залити» ще раз, коли причину усунуто: залиті справи не повторяться.');
+            return;
+          }
+        } else inRow = 0;
+      }
+      setMsg(
+        `${failed ? '⚠' : '✅'} Залито описів: ${ok}.${failed ? ` З помилкою: ${failed}.` : ''}${stopRef.current ? ' Чергу зупинено.' : ''}\n` +
+          'Далі – «Описи й ШІ-тексти»: звірте сумнівні справи й увімкніть описи.'
+      );
+    } finally {
+      setRunning(false);
+      lockRef.current = false;
+    }
+  };
+
+  const picker = (label: string, folder: boolean) => (
+    <label className={`${btn} cursor-pointer ${running || reading ? 'opacity-50 pointer-events-none' : ''}`}>
+      {label}
+      <input
+        type="file"
+        multiple
+        className="hidden"
+        {...(folder ? ({ webkitdirectory: '' } as any) : { accept: '.pdf,.json' })}
+        onChange={e => {
+          const list = e.target.files;
+          void addFiles(list).finally(() => { e.target.value = ''; });
+        }}
+      />
+    </label>
+  );
+
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-slate-600 max-w-3xl">
+        Виберіть теку, де лежать PDF описів і файли .json з розпізнаними справами. Пари складаються за номером фонду й опису.
+        PDF і .json можна додати й окремо, з різних тек.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {picker('Вибрати теку', true)}
+        {picker('Додати файли', false)}
+        {reading && <span className="text-indigo-700">{reading}</span>}
+      </div>
+
+      {items.length > 0 && (
+        <>
+          <div className="flex flex-wrap gap-4 items-end">
+            <label>
+              <span className="block text-xs text-slate-500">Архів</span>
+              <input value={archive} disabled={running} placeholder={items[0].archive || 'ЦДІАК'} onChange={e => setArchive(e.target.value)} className="border rounded px-2 py-1 w-40" />
+            </label>
+            <label>
+              <span className="block text-xs text-slate-500">Скільки людей мають підтвердити справу</span>
+              <input type="number" min={1} max={10} value={needed} disabled={running} onChange={e => setNeeded(Number(e.target.value))} className="border rounded px-2 py-1 w-24" />
+            </label>
+          </div>
+          {fields && show.length > 0 && !running && (
+            <details>
+              <summary className="cursor-pointer">Поля й бали, однакові для всіх описів</summary>
+              <AiFieldsTable columns={fields.columns} texts={fields.texts} show={show} score={score} onShow={setShow} onScore={setScore} />
+            </details>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {running ? (
+              <button onClick={() => { stopRef.current = true; setMsg('Зупиняю після поточної справи.'); }} className={btn}>Зупинити</button>
+            ) : (
+              <button onClick={run} disabled={queue.length === 0 || !!reading} className="px-3 py-1.5 text-sm rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">
+                Залити вибрані: {queue.length} описів, {queueCases} справ
+              </button>
+            )}
+            {running && <span className="text-slate-600">Не закривайте цю вкладку браузера. Якщо закриєте, виберіть теку знову: залиті справи не повторяться.</span>}
+          </div>
+
+          <table className="w-full">
+            <thead className="text-xs text-slate-500 text-left">
+              <tr>
+                <th className="py-1 w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Вибрати всі"
+                    disabled={running}
+                    checked={items.every(i => i.picked)}
+                    onChange={e => setItems(prev => prev.map(i => ({ ...i, picked: e.target.checked })))}
+                  />
+                </th>
+                <th>Опис</th><th>Справ</th><th>Звірити</th><th>Стан</th>
+              </tr>
+            </thead>
+            <tbody>
+              {states.map(({ i, status, note }) => (
+                <tr key={i.code} className="border-t align-top">
+                  <td className="py-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Заливати ${i.code}`}
+                      disabled={running || status === 'blocked' || status === 'done'}
+                      checked={i.picked && status !== 'blocked'}
+                      onChange={e => patch(i.code, { picked: e.target.checked })}
+                    />
+                  </td>
+                  <td className="py-1.5 pr-3">
+                    <div className="font-medium">{archiveOf(i)} {i.code}</div>
+                    {!!i.data?.notes?.length && (
+                      <details className="text-xs text-slate-600">
+                        <summary className="cursor-pointer">Що у файлі</summary>
+                        {i.data.notes.map(n => <div key={n} className="mt-1 max-w-2xl">{n}</div>)}
+                      </details>
+                    )}
+                  </td>
+                  <td className="py-1.5 pr-3">{i.cases || ''}</td>
+                  <td className={`py-1.5 pr-3 ${i.doubt ? 'text-amber-800' : ''}`}>{i.data ? i.doubt : ''}</td>
+                  <td className={`py-1.5 ${STATUS[status][1]}`}>
+                    {STATUS[status][0]}
+                    {i.done > 0 && status !== 'done' && ` ${i.done} із ${i.cases}`}
+                    {note && <div className="text-xs">{note}</div>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {lonePdfs.length > 0 && <div className="text-xs text-slate-600">PDF без файлу ШІ: {lonePdfs.join(', ')}</div>}
+      {msg && <div className="whitespace-pre-wrap">{msg}</div>}
+    </div>
+  );
+};

@@ -1,9 +1,9 @@
 // Нарізка за зонами ШІ: файл ШІ-текстів накладається на PDF, і кожна зона несе свій
 // текст. Текст справи — це тексти її зон, тож з'єднання, поділ, зміна порядку й
 // видалення зон діють і на нього самі собою. Чистий модуль без React і мережі.
-import type { AiTextPayload } from '../services/telegramApi';
-import type { AiTextColumn, AiTextFile } from './aiTextFile';
+import type { AiFileText, AiTextColumn, AiTextFile } from './aiTextFile';
 import { linkTexts, readingOrder, sourceKey } from './aiLinking';
+import { mergeAnswers } from './mergeAnswers';
 import { tidyBoxes } from './sliceDetection';
 
 export interface ZoneText {
@@ -11,6 +11,10 @@ export interface ZoneText {
   page: number | null;
   box: [number, number, number, number] | null;   // [x, y, w, h], частки 0..1
   answers: string[];                               // за порядком columns
+  group?: number;                                  // шматки однієї справи — див. AiFileText
+  skip?: boolean;
+  warn?: string;
+  tight?: boolean;
 }
 
 export interface AiLayer {
@@ -19,6 +23,7 @@ export interface AiLayer {
   show: boolean[];    // які колонки бачать учасники
   score: boolean[];   // які дають бали
   texts: ZoneText[];
+  notes?: string[];   // підсумок файлу: пропущені номери, відкинуті записи
 }
 
 export interface Zone {
@@ -36,10 +41,17 @@ export type ZonePages<Z extends Zone> = Record<number, Z[]>;
 
 // Тексти того PDF, який відкрито. Один файл у проєкті — беремо його, хоч би як він
 // називався; кілька — лише той, чия назва збіглася.
-export function textsForPdf(file: AiTextFile, pdfName: string): { texts: AiTextPayload[]; sameName: boolean; sources: string[] } {
+// «f.0442op.0369.pdf» і «ЦДІАК фонд 442 опис 369.pdf» — той самий опис.
+export function fundOpys(name: string): string | null {
+  const m = /(?:фонд|ф|fond|f)[\s._-]*0*(\d+\p{L}?)[\s._,-]*(?:опис[ьу]?|оп|opys|op)[\s._-]*0*(\d+\p{L}?)(?!\p{L}|\d)/iu.exec(sourceKey(name));
+  return m ? `${m[1]}-${m[2]}` : null;
+}
+
+export function textsForPdf(file: AiTextFile, pdfName: string): { texts: AiFileText[]; sameName: boolean; sources: string[] } {
   const sources = [...new Set(file.texts.map(t => sourceKey(t.source)))];
   const key = sourceKey(pdfName);
-  const sameName = sources.includes(key);
+  const code = fundOpys(pdfName);
+  const sameName = sources.includes(key) || (code !== null && file.texts.some(t => fundOpys(t.source) === code));
   const texts = sources.length === 1 ? file.texts : file.texts.filter(t => sourceKey(t.source) === key);
   return { texts, sameName, sources };
 }
@@ -50,19 +62,24 @@ export const usedTextIds = (pages: ZonePages<Zone>): Set<number> => new Set(zone
 
 // Зони з координат ШІ. Поля й вирівнювання ширини — як в авторозпізнаванні зон.
 export function zonesFromTexts(texts: ZoneText[], newId: () => string): ZonePages<Zone> {
-  const byPage: Record<number, Array<{ ai: number[]; x: number; y: number; w: number; h: number }>> = {};
+  type Raw = { ai: number[]; x: number; y: number; w: number; h: number; group?: number; aiDoubt?: boolean };
+  const byPage: Record<number, { tight: Raw[]; loose: Raw[] }> = {};
   for (const t of texts) {
     if (t.page === null || !t.box) continue;
     const [x, y, w, h] = t.box;
-    (byPage[t.page] ||= []).push({ ai: [t.id], x, y, w, h });
+    const z: Raw = { ai: [t.id], x, y, w, h, group: t.group, ...(t.warn ? { aiDoubt: true } : {}) };
+    (byPage[t.page] ||= { tight: [], loose: [] })[t.tight ? 'tight' : 'loose'].push(z);
   }
+  const groupIds = new Map<number, string>();
   const out: ZonePages<Zone> = {};
-  for (const [page, list] of Object.entries(byPage)) {
-    out[+page] = tidyBoxes(list)
+  for (const [page, { tight, loose }] of Object.entries(byPage)) {
+    out[+page] = [...tight, ...(loose.length ? tidyBoxes(loose) : [])]
       .sort((a, b) => readingOrder({ page: 1, ...a }) - readingOrder({ page: 1, ...b }))
-      .map(b => {
+      .map(({ group, ...b }) => {
         const id = newId();
-        return { ...b, id, groupId: id };
+        if (group === undefined) return { ...b, id, groupId: id };
+        if (!groupIds.has(group)) groupIds.set(group, id);
+        return { ...b, id, groupId: groupIds.get(group)! };
       });
   }
   return out;
@@ -86,38 +103,16 @@ export function attachFree<Z extends Zone>(pages: ZonePages<Z>, texts: ZoneText[
       .map(p => [p.caseId, p])
   );
   if (found.size === 0) return pages;
+  const warned = new Map(free.map(t => [t.id, t.warn]));
   const out: ZonePages<Z> = {};
   for (const [p, list] of Object.entries(pages) as [string, Z[]][]) {
     out[+p] = list.map(z => {
       const hit = found.get(z.id);
-      return hit ? { ...z, ai: [hit.textId], aiDoubt: hit.kind === 'weak' } : z;
+      return hit ? { ...z, ai: [hit.textId], aiDoubt: hit.kind === 'weak' || !!warned.get(hit.textId) } : z;
     });
   }
   return out;
 }
-
-// У справи один номер і одна кількість аркушів: другий такий — шматок сусіда або
-// помилка ШІ. Решту полів з'єднуємо, щоб нічого не загубити.
-const SINGLE = new Set(['order_no', 'case_no', 'page_count']);
-
-function joinValues(role: string, values: string[]): string {
-  const vals = values.map(v => v.trim()).filter(Boolean);
-  if (SINGLE.has(role)) return vals[0] || '';
-  const seen = new Set<string>();
-  let out = '';
-  for (const v of vals) {
-    const k = v.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    // Слово, розірване переносом між зонами: «дворян-» + «ства».
-    if (/\p{L}[-‐¬]$/u.test(out) && /^\p{Ll}/u.test(v)) out = out.slice(0, -1) + v;
-    else out = out ? `${out} ${v}` : v;
-  }
-  return out;
-}
-
-export const mergeAnswers = (roles: string[], list: string[][]): string[] =>
-  roles.map((role, i) => joinValues(role, list.map(a => a[i] || '')));
 
 export interface CaseText {
   ids: number[];
@@ -125,6 +120,7 @@ export interface CaseText {
   box: ZoneText['box'];   // зона, з якої починається текст
   page: number | null;
   doubt: boolean;
+  warn: string;          // чому варто звірити; порожньо — текст ліг неточно
 }
 
 // Індекс текстів — один на шар: екран питає текст кожної справи на кожен рух миші.
@@ -148,6 +144,7 @@ export function caseText(layer: AiLayer, parts: Array<{ page: number; zone: Zone
     page: from.page,
     box: [from.zone.x, from.zone.y, from.zone.w, from.zone.h],
     doubt: parts.some(p => p.zone.aiDoubt && p.zone.ai?.length),
+    warn: ids.map(id => byId.get(id)!.warn).filter(Boolean).join('; '),
   };
 }
 

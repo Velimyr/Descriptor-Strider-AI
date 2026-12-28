@@ -1,9 +1,11 @@
 // Розбір файлу з ШІ-текстами для режиму «ШІ-перевірка».
 //
-// Зараз читаємо «Експорт проєкту» зі сторінки розпізнавання: tableStructure + results[].
-// Якщо тексти готуватиме інший інструмент — міняти треба лише parseAiTextFile: решта
-// коду працює з AiTextFile і про формат файлу не знає.
+// Формати: файл машинного розпізнавання опису (src/lib/opysFile.ts) і «Експорт проєкту»
+// зі сторінки розпізнавання (tableStructure + results[]). Решта коду працює з AiTextFile
+// і про формат файлу не знає.
 import type { AiTextPayload } from '../services/telegramApi';
+import { mergeAnswers } from './mergeAnswers';
+import { isOpysFile, parseOpysFile } from './opysFile';
 import { inferColumnRole } from './tableColumns';
 
 export interface AiTextColumn {
@@ -12,11 +14,20 @@ export interface AiTextColumn {
   filled: number;   // у скількох записах колонка не порожня
 }
 
+export interface AiFileText extends AiTextPayload {
+  group?: number;    // шматки однієї справи (розірвана між колонками чи сторінками)
+  skip?: boolean;    // не схоже на справу: зону самі не робимо
+  warn?: string;     // що звірити адміну
+  tight?: boolean;   // рамка вже з полями й вирівняна
+}
+
 export interface AiTextFile {
   columns: AiTextColumn[];
-  texts: AiTextPayload[];   // answers — за порядком columns
+  texts: AiFileText[];      // answers — за порядком columns
   withPage: number;
   withBox: number;
+  pdfPages?: number;        // скільки сторінок було в розпізнаному PDF
+  notes?: string[];         // підсумок для адміна
 }
 
 // Окреме поле учасника: у ШІ-текстах його немає, у бали воно не йде.
@@ -32,6 +43,7 @@ export function parseAiTextFile(json: string): AiTextFile {
   } catch {
     throw new Error('Файл не схожий на JSON.');
   }
+  if (isOpysFile(data)) return parseOpysFile(data);
   const cols: any[] = Array.isArray(data?.tableStructure) ? data.tableStructure : [];
   const results: any[] = Array.isArray(data?.results) ? data.results : [];
   if (cols.length === 0) throw new Error('У файлі немає структури таблиці (tableStructure).');
@@ -105,3 +117,24 @@ export const missingFields = (columns: AiTextColumn[], questions: Array<{ label:
 
 export const pickAnswers = (answers: string[], columns: number[]): string[] =>
   columns.map(i => (i < 0 ? '' : answers[i] || ''));
+
+// Справи вже нарізано й залито: кожній потрібен один текст, а не шматки.
+export function onePerCase(file: AiTextFile): AiTextFile {
+  const roles = file.columns.map(c => c.role);
+  const groups = new Map<number, AiFileText[]>();
+  const texts: AiFileText[] = [];
+  for (const t of file.texts) {
+    if (t.skip) continue;
+    const list = t.group === undefined ? undefined : groups.get(t.group);
+    if (list) list.push(t);
+    else {
+      if (t.group !== undefined) groups.set(t.group, [t]);
+      texts.push(t);
+    }
+  }
+  const whole = texts.map((t, i) => {
+    const parts = t.group === undefined ? [t] : groups.get(t.group)!;
+    return { ...t, ord: i, answers: mergeAnswers(roles, parts.map(p => p.answers)) };
+  });
+  return { ...file, texts: whole, columns: file.columns.map((c, i) => ({ ...c, filled: whole.filter(t => t.answers[i]).length })) };
+}

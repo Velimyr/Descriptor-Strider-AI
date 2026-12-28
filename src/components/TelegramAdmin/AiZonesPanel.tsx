@@ -73,6 +73,12 @@ export const AiZonesPanel: React.FC<{
         </button>
       </div>
 
+      {!!layer.notes?.length && (
+        <details className="text-xs text-slate-700">
+          <summary className="cursor-pointer">Що у файлі</summary>
+          {layer.notes.map(n => <div key={n} className="mt-1">{n}</div>)}
+        </details>
+      )}
       {bare.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-rose-800">
           <span>
@@ -89,7 +95,7 @@ export const AiZonesPanel: React.FC<{
       {doubt.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-amber-900">
           <span>
-            Текст ліг неточно, звірте: <b>{doubt.length}</b>.
+            Варто звірити: <b>{doubt.length}</b>. На сторінці ці зони бурштинові.
           </span>
           <button onClick={() => next(doubt)} className={btn}>
             Показати наступну
@@ -126,7 +132,12 @@ export const AiZonesPanel: React.FC<{
             }`}
           >
             <div className="text-xs font-medium">{c.label}</div>
-            {c.text ? <TextLines layer={layer} answers={c.text.answers} /> : <div className="text-xs text-rose-700">Без тексту ШІ</div>}
+            {c.text ? (
+              <div>
+                {c.text.doubt && <div className="text-xs text-amber-900 mb-1">Звірте: {c.text.warn || 'текст ліг неточно'}</div>}
+                <TextLines layer={layer} answers={c.text.answers} />
+              </div>
+            ) : <div className="text-xs text-rose-700">Без тексту ШІ</div>}
             <div className="flex flex-wrap gap-1 items-start justify-end">
               {c.text?.doubt && (
                 <button onClick={() => onConfirm(c.gid)} disabled={busy} className={btn}>
