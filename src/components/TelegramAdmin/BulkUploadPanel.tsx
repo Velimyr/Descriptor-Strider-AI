@@ -1,8 +1,8 @@
-// «Кілька описів»: адмін вибирає теку з PDF і файлами ШІ, адмінка складає пари,
+// Підвкладка «Підготовка справ»: адмін вибирає теку з PDF і файлами ШІ, адмінка складає пари,
 // перевіряє їх і заливає описи чергою. Нові описи лишаються прихованими.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjs from 'pdfjs-dist';
-import { tgApi } from '../../services/telegramApi';
+import { AdminUnauthorizedError, NetworkError, tgApi } from '../../services/telegramApi';
 import { AiTextFile, isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
 import { caseText, fundOpys, type AiLayer } from '../../lib/aiZones';
 import { baseState, bulkCases, keyFromName, layerOf, remaining, type BulkCase, type InBase } from '../../lib/bulkUpload';
@@ -83,8 +83,32 @@ export const BulkUploadPanel: React.FC = () => {
     if (!running) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    // Щоб комп'ютер не заснув посеред черги. Браузер знімає блокування, коли вкладку
+    // сховано, тож просимо ще раз, коли її знову відкрили.
+    let lock: any = null;
+    let off = false;
+    const awake = async () => {
+      if (off || document.visibilityState !== 'visible') return;
+      const got = await (navigator as any).wakeLock?.request('screen').catch(() => null);
+      if (off) void got?.release();
+      else lock = got;
+    };
+    void awake();
+    document.addEventListener('visibilitychange', awake);
+    return () => {
+      off = true;
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('visibilitychange', awake);
+      void lock?.release();
+    };
   }, [running]);
+
+  const loadBase = async () => setBase((await tgApi.descriptionRegistry()).descriptions);
+
+  // Після перезапуску показуємо, які описи залито не до кінця.
+  useEffect(() => {
+    loadBase().catch(() => {});
+  }, []);
 
   const patch = (code: string, p: Partial<Item>) => setItems(prev => prev.map(i => (i.code === code ? { ...i, ...p } : i)));
   const archiveOf = (i: Item) => archive.trim() || i.archive;
@@ -102,7 +126,7 @@ export const BulkUploadPanel: React.FC = () => {
     const s = baseState(keyOf(i), base);
     if (s.block) return { status: 'blocked', note: s.block };
     if (i.data.needColumns) return { status: 'columns', note: 'Невідомо, де яка колонка в цьому описі' };
-    return { status: 'ready', note: s.resume ? 'частину вже залито, продовжимо' : '' };
+    return { status: 'ready', note: s.resume ? `у базі вже є ${s.resume}, заллємо решту` : '' };
   };
 
   // Галочки за замовчуванням: поля, які десь заповнено.
@@ -162,7 +186,7 @@ export const BulkUploadPanel: React.FC = () => {
         .map(i => ({ ...i, pdf: (nextPdfs.get(i.code) as File | undefined) || i.pdf }))
         .sort((a, b) => a.code.localeCompare(b.code, 'uk', { numeric: true }));
       setReading('Перевіряю, що вже є в базі');
-      setBase((await tgApi.descriptionRegistry()).descriptions);
+      await loadBase();
       setPdfs(nextPdfs);
       setItems(all);
       defaults(all);
@@ -182,6 +206,7 @@ export const BulkUploadPanel: React.FC = () => {
   const states = items.map(i => ({ i, ...stateOf(i) }));
   const queue = states.filter(s => s.i.picked && ['ready', 'stopped', 'error'].includes(s.status) && s.i.data && s.i.pdf).map(s => s.i);
   const queueCases = queue.reduce((n, i) => n + i.cases - i.done, 0);
+  const unfinished = base.filter(b => b.mode === 'ai_check' && !b.purgedAt && b.totalCases < (b.expectedCases || 0));
   const lonePdfs = [...pdfs.keys()].filter(k => !items.some(i => i.code === k));
 
   // Поля однакові для всіх описів: у файлів цього формату ті самі колонки.
@@ -203,10 +228,13 @@ export const BulkUploadPanel: React.FC = () => {
     if (st.purged) throw new Refused('опис уже розпізнано й видалено з бази');
     if (st.mode && st.mode !== 'ai_check') throw new Refused('опис уже в боті в старому режимі');
     const todo = remaining(cases, st);
-    if (!todo) throw new Refused('у боті вже є інші справи цього опису. Щоб не було дублікатів, долийте решту вручну в «Нарізці й заливці»');
+    if (!todo) throw new Refused('у боті вже є інші справи цього опису. Щоб не було дублікатів, долийте решту вручну у вкладці «Старий формат заливки справ»');
     let done = cases.length - todo.length;
     patch(item.code, { done });
-    if (todo.length === 0) return 'done';
+    if (todo.length === 0) {
+      if (st.expectedCases !== null && st.expectedCases !== st.total) await tgApi.expectCases((await tgApi.prepareDescription(key, 'ai_check', null)).id, st.total);
+      return 'done';
+    }
 
     const task = pdfjs.getDocument({ data: new Uint8Array(await item.pdf!.arrayBuffer()) });
     try {
@@ -216,7 +244,9 @@ export const BulkUploadPanel: React.FC = () => {
         throw new Refused(`тексти зроблено з PDF на ${want} стор., а в цьому ${doc.numPages}. Зони лягли б не туди`);
       }
       const r = await tgApi.prepareDescription(key, 'ai_check', st.total === 0 ? needed : null);
-      if (r.spare_texts > 0) throw new Refused('в описі вже є ШІ-тексти без справ. Приберіть їх в «Описи й ШІ-тексти»');
+      if (r.spare_texts > 0) throw new Refused('в описі вже є ШІ-тексти без справ. Приберіть їх у вкладці «Управління завантаженими описами»');
+      // Поки в базі менше справ, ніж тут записано, опис не ввімкнути.
+      if (st.expectedCases !== cases.length || st.total === 0) await tgApi.expectCases(r.id, cases.length);
       let columns: number[];
       if (r.questions.length === 0 || st.total === 0) {
         const { columns: c, ...settings } = planFields(layer.columns, shown, score);
@@ -240,10 +270,13 @@ export const BulkUploadPanel: React.FC = () => {
       };
       for (const c of todo) {
         if (stopRef.current) return 'stopped';
-        await uploadCase(item, key, layer, c, columns, await cropCase(c.items, getPage));
-        patch(item.code, { done: ++done });
-        onCase();
+        const r = await uploadCase(item, key, layer, c, columns, await cropCase(c.items, getPage));
+        patch(item.code, { done: ++done, note: '' });
+        if (!r.duplicate) onCase();   // повтор — не поступ, інакше спроби могли б іти без кінця
       }
+      // Звіряємо з базою, а не з власним лічильником.
+      const after = await tgApi.descriptionUploadStatus(key.archive, key.fund, key.opys);
+      if (remaining(cases, after)?.length !== 0) throw new Error(`у базі ${after.total} справ, а має бути ${cases.length}`);
       return 'done';
     } finally {
       await task.destroy();
@@ -295,6 +328,20 @@ export const BulkUploadPanel: React.FC = () => {
             error = '';
             break;
           } catch (e: any) {
+            if (e instanceof AdminUnauthorizedError) {
+              patch(item.code, { status: 'stopped', note: '' });
+              setMsg('❌ Вхід в адмінку завершився, чергу зупинено. Оновіть сторінку, увійдіть і виберіть ту саму теку: залиті справи не повторяться.');
+              return;
+            }
+            // Немає зв'язку — це не помилка опису: чекаємо, скільки треба, і продовжуємо.
+            if (e instanceof NetworkError) {
+              patch(item.code, { note: 'Немає зв’язку. Чекаю й продовжу сам.' });
+              for (let t = 0; t < 10 && !stopRef.current; t++) await new Promise(res => setTimeout(res, 500));
+              if (!stopRef.current) continue;
+              patch(item.code, { status: 'stopped', note: '' });
+              error = '';
+              break;
+            }
             error = e?.message || String(e);
             fails++;
             if (stopRef.current || e instanceof Refused) break;
@@ -312,11 +359,12 @@ export const BulkUploadPanel: React.FC = () => {
       }
       setMsg(
         `${failed ? '⚠' : '✅'} Залито описів: ${ok}.${failed ? ` З помилкою: ${failed}.` : ''}${stopRef.current ? ' Чергу зупинено.' : ''}\n` +
-          'Далі – «Описи й ШІ-тексти»: звірте сумнівні справи й увімкніть описи.'
+          'Далі – «Управління завантаженими описами»: звірте сумнівні справи й увімкніть описи.'
       );
     } finally {
       setRunning(false);
       lockRef.current = false;
+      loadBase().catch(() => {});
     }
   };
 
@@ -342,6 +390,13 @@ export const BulkUploadPanel: React.FC = () => {
         Виберіть теку, де лежать PDF описів і файли .json з розпізнаними справами. Пари складаються за номером фонду й опису.
         PDF і .json можна додати й окремо, з різних тек. Якщо біля опису написано «вкажіть колонки», натисніть «Колонки» й покажіть їх на сторінці.
       </p>
+      {!running && unfinished.length > 0 && (
+        <div className="border border-amber-300 bg-amber-50 text-amber-900 rounded p-3 max-w-3xl">
+          <div className="font-medium">Ці описи залито не до кінця:</div>
+          {unfinished.map(b => <div key={`${b.archive}|${b.fund}|${b.opys}`}>{b.archive} {b.fund}-{b.opys}: {b.totalCases} із {b.expectedCases} справ</div>)}
+          <div className="mt-1">Виберіть ті самі файли й натисніть «Залити вибрані». Заллються лише справи, яких бракує.</div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {picker('Вибрати теку', true)}
         {picker('Додати файли', false)}

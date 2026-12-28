@@ -28,6 +28,7 @@ export interface DescriptionRegistryRow {
   totalCases: number;
   liveCases: number;      // ще лежить у базі
   openCases: number;      // ще не завершені
+  expectedCases: number | null;   // скільки має бути після заливки; null — не знаємо
   pendingPoints: number;  // завислі бали — зарахуються при видаленні
   createdAt: string;
   exportedAt: string | null;
@@ -52,6 +53,7 @@ export async function getDescriptionRegistry(): Promise<DescriptionRegistryRow[]
     totalCases: Number(r.total_cases || 0),
     liveCases: Number(r.live_cases || 0),
     openCases: Number(r.open_cases || 0),
+    expectedCases: r.expected_cases ?? null,
     pendingPoints: Number(r.pending_points || 0),
     createdAt: r.created_at || '',
     exportedAt: r.exported_at || null,

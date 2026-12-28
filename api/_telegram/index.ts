@@ -1,5 +1,5 @@
 import express from 'express';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { telegramBotConfig } from '../../src/telegram-bot/config.js';
 import {
   appendCases,
@@ -42,7 +42,7 @@ import {
   thisHost,
   type BotHost,
 } from './botHost.js';
-import { sendPhotoByBuffer, setWebhook, getWebhookInfo, deleteWebhook } from './tg-api.js';
+import { sendPhotoByBuffer, deleteMessage, setWebhook, getWebhookInfo, deleteWebhook } from './tg-api.js';
 import { detectCaseBoxes } from './slicer.js';
 import {
   computeFundEtaFromStats,
@@ -817,12 +817,20 @@ router.post('/admin/upload-case', async (req, res) => {
   const channelId = process.env[telegramBotConfig.tg.channelIdEnv];
   if (!channelId) return res.status(400).json({ error: `Missing ${telegramBotConfig.tg.channelIdEnv}` });
 
+  // id справи — з опису й id зони: повторна спроба після обриву (або друга вкладка) дає
+  // той самий id, і база не прийме справу вдруге.
+  const gid = String(bbox?.groupId || '');
+  const caseId = gid
+    ? createHash('md5').update([archive, fund, opys, gid].map(v => String(v).trim()).join('|')).digest('hex')
+    : randomUUID().replace(/-/g, '');
+
+  let messageId = 0;
   try {
     const buf = Buffer.from(imageBase64, 'base64');
     const result = await sendPhotoByBuffer(channelId, buf, 'case.jpg');
+    messageId = Number(result?.message_id) || 0;
     const photoArr = result?.photo || [];
     const fileId = photoArr.length ? photoArr[photoArr.length - 1].file_id : '';
-    const caseId = (globalThis.crypto?.randomUUID?.() || `c_${Date.now()}_${Math.random().toString(36).slice(2)}`).replace(/-/g, '');
 
     if (mode === 'ai_check') {
       const { addAiCase } = await import('../_core/aiDescriptions.js');
@@ -874,6 +882,11 @@ router.post('/admin/upload-case', async (req, res) => {
     ]);
     res.json({ ok: true, caseId, fileId, messageId: result?.message_id });
   } catch (e: any) {
+    if (e?.code === '23505') {
+      // Справа вже в базі: зайву картинку прибираємо з каналу.
+      if (messageId) await deleteMessage(channelId, messageId);
+      return res.json({ ok: true, caseId, duplicate: true });
+    }
     res.status(500).json({ error: e.message });
   }
 });
@@ -1121,6 +1134,7 @@ router.get('/admin/description-registry', async (_req, res) => {
 const AI_ERRORS: Record<string, string> = {
   other_mode: 'В описі вже є справи іншого режиму. Змішувати їх не можна: бали й експорт у них різні.',
   no_cases: 'В описі немає нарізаних справ.',
+  incomplete: 'Заливку опису не завершено: у базі не всі справи. Виберіть ті самі файли у вкладці «Підготовка справ» і долийте решту.',
   no_texts: 'В описі немає ШІ-текстів. Спершу завантажте їх.',
   no_fields: 'Не вибрано жодного поля, за яке нараховуються бали.',
   not_found: 'Опис не знайдено.',
@@ -1182,6 +1196,13 @@ router.post('/admin/description-toggle', aiRoute(async req => {
   const r = await toggleDescription(descKeyOf(req.body), req.body?.on === true);
   _adminCache.delete('overview');
   return r;
+}));
+
+router.post('/admin/description-expect', aiRoute(async req => {
+  const { expectCases } = await import('../_core/aiDescriptions.js');
+  const v = req.body?.expected;
+  if (v !== null && !(Number.isInteger(v) && v > 0)) throw badRequest('expected: число або null');
+  return expectCases(idOf(req.body?.id), v);
 }));
 
 router.get('/admin/ai-description/:id', aiRoute(async req => {

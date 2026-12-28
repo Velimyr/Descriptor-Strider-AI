@@ -1103,6 +1103,10 @@ create table if not exists botdev_activity_archive (
   closed int  not null default 0    -- справ, закритих цього дня
 );
 
+-- Скільки справ має бути в описі, коли заливка дійде до кінця (null = не знаємо).
+-- Поки в базі менше, опис не ввімкнути: заливку обірвало на півдорозі.
+alter table botdev_descriptions add column if not exists expected_cases int;
+
 alter table botdev_descriptions      enable row level security;
 alter table botdev_ai_texts          enable row level security;
 alter table botdev_ai_cases          enable row level security;
@@ -1335,6 +1339,7 @@ begin
     select count(*) into v_texts from botdev_ai_texts where description_id = p_id;
     if p_on then
       v_err := case when v_cases = 0 then 'no_cases'
+                    when v_cases < d.expected_cases then 'incomplete'
                     when v_texts = 0 then 'no_texts'
                     when cardinality(d.scored_fields) = 0 then 'no_fields' end;
     end if;
@@ -1375,7 +1380,7 @@ begin
   if not v_old and not v_ai then
     update botdev_descriptions
        set mode = p_mode, enabled = false, enabled_at = null,
-           closed_at = null, exported_at = null, purged_at = null
+           closed_at = null, exported_at = null, purged_at = null, expected_cases = null
      where id = d.id;
   else
     update botdev_descriptions set exported_at = null where id = d.id;   -- нові справи ще не вивантажені
@@ -1390,7 +1395,20 @@ begin
 end $$;
 revoke all on function botdev_description_prepare(text, text, text, text, int) from public, anon, authenticated;
 
--- Додати одну нарізану справу. Лічильник росте тут же, тож дозаливка у ввімкнений
+-- Запам'ятати, скільки справ має бути в описі після заливки. null — адмін вирішив,
+-- що опис повний таким, як є.
+create or replace function botdev_description_expect(p_id bigint, p_expected int)
+returns jsonb language plpgsql security definer as $$
+begin
+  update botdev_descriptions set expected_cases = p_expected
+   where id = p_id and mode = 'ai_check' and purged_at is null;
+  if not found then return jsonb_build_object('ok', false, 'error', 'not_found'); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function botdev_description_expect(bigint, int) from public, anon, authenticated;
+
+-- Додати одну нарізану справу. Повтор тієї самої справи (той самий case_id) дає помилку
+-- унікальності й нічого не змінює: сервер рахує таку справу вже залитою. Лічильник росте тут же, тож дозаливка у ввімкнений
 -- опис не дасть йому «закритися» завчасно.
 create or replace function botdev_ai_case_add(p_archive text, p_fund text, p_opys text, p_case jsonb)
 returns void language plpgsql security definer as $$
@@ -2369,7 +2387,8 @@ returns table (
   texts int, linked int, doubtful int,
   -- live_cases — скільки ще лежить у базі (0 у видаленого опису).
   total_cases int, live_cases int, open_cases int, not_cases int, pending_points numeric,
-  created_at timestamptz, exported_at timestamptz, purged_at timestamptz
+  created_at timestamptz, exported_at timestamptz, purged_at timestamptz,
+  expected_cases int   -- скільки справ має бути після заливки; null — не знаємо
 ) language sql security definer as $$
   with pend as (
     select c.archive, c.fund, c.opys, sum(k.points) as p
@@ -2399,7 +2418,7 @@ returns table (
          coalesce(l.open, 0) + coalesce(d.total_cases - d.done_cases, 0),
          coalesce(d.not_cases, 0) + coalesce(d.archived_not_cases, 0),
          coalesce(pend.p, 0),
-         least(l.created_at, d.created_at), d.exported_at, d.purged_at
+         least(l.created_at, d.created_at), d.exported_at, d.purged_at, d.expected_cases
     from live l
     full join botdev_descriptions d
       on d.archive = l.archive and d.fund = l.fund and d.opys = l.opys
@@ -2506,6 +2525,7 @@ begin
          done_cases         = done_cases - cardinality(ai_ids),
          not_cases          = not_cases - v_nots,
          enabled            = false,
+         expected_cases     = null,
          purged_at          = case when v_left = 0 then coalesce(purged_at, now()) end
    where id = d.id;
 

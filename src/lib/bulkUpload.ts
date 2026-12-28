@@ -46,27 +46,58 @@ export const layerOf = (fileName: string, data: AiTextFile, show: boolean[], sco
   notes: data.notes,
 });
 
-export interface InBase extends BulkKey { mode: string; totalCases: number; purgedAt: string | null }
+export interface InBase extends BulkKey { mode: string; totalCases: number; purgedAt: string | null; expectedCases?: number | null }
 
 // Що вже є в базі. block — заливати не можна, і чому.
-export function baseState(key: BulkKey, rows: InBase[]): { block?: string; resume?: boolean } {
+export function baseState(key: BulkKey, rows: InBase[]): { block?: string; resume?: number } {
   const low = (s: string) => s.trim().toLowerCase();
   const same = rows.filter(r => low(r.fund) === low(key.fund) && low(r.opys) === low(key.opys));
   const own = same.find(r => r.archive.trim() === key.archive.trim());
   const other = same.find(r => r !== own && r.totalCases > 0);
   if (own?.purgedAt) return { block: 'уже розпізнано й видалено з бази' };
   if (own && own.totalCases > 0) {
-    return own.mode === 'ai_check' ? { resume: true } : { block: `уже в боті в старому режимі, справ: ${own.totalCases}` };
+    return own.mode === 'ai_check' ? { resume: own.totalCases } : { block: `уже в боті в старому режимі, справ: ${own.totalCases}` };
   }
   if (other) return { block: `уже є в базі під архівом «${other.archive}»` };
   return {};
 }
 
+type InBaseZone = [gid: string, page: number, x: number, y: number, w: number, h: number];
+
+// Наскільки збігається місце на сторінці: 0 — це різні справи, ближче до 1 — та сама.
+function sameSpot(c: BulkCase, [, page, x, y, w, h]: InBaseZone): number {
+  const { page: p, box: b } = c.items[0];
+  if (p !== page) return 0;
+  const dx = Math.min(b.x + b.w, x + w) - Math.max(b.x, x);
+  const dy = Math.min(b.y + b.h, y + h) - Math.max(b.y, y);
+  if (dx < Math.min(b.w, w) / 2 || dy < Math.min(b.h, h) * 0.6) return 0;
+  return dy / Math.max(b.h, h);
+}
+
 // Які справи ще треба залити. null — у базі є справи, яких немає в цьому файлі
 // (опис нарізали вручну або іншою версією файлу): дозаливка дала б дублікати.
-export function remaining(cases: BulkCase[], inBase: { total: number; groupIds: string[] }): BulkCase[] | null {
-  const mine = new Set(cases.map(c => c.gid));
-  if (inBase.total !== inBase.groupIds.length || inBase.groupIds.some(g => !mine.has(g))) return null;
+export function remaining(
+  cases: BulkCase[],
+  inBase: { total: number; groupIds: string[]; zones?: InBaseZone[] }
+): BulkCase[] | null {
+  if (inBase.total !== inBase.groupIds.length) return null;
   const have = new Set(inBase.groupIds);
-  return cases.filter(c => !have.has(c.gid));
+  const mine = new Set(cases.map(c => c.gid));
+  let left = cases.filter(c => !have.has(c.gid));
+  // Рамка трохи зсувається, якщо між спробами змінили колонки опису, а з нею й id.
+  // Таку справу впізнаємо за місцем на сторінці.
+  const zoneOf = new Map((inBase.zones || []).map(z => [z[0], z] as const));
+  for (const gid of inBase.groupIds) {
+    if (mine.has(gid)) continue;
+    const zone = zoneOf.get(gid);
+    let best: BulkCase | null = null;
+    let score = 0;
+    for (const c of zone ? left : []) {
+      const s = sameSpot(c, zone!);
+      if (s > score) [best, score] = [c, s];
+    }
+    if (!best) return null;
+    left = left.filter(c => c !== best);
+  }
+  return left;
 }

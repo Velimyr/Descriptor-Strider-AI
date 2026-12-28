@@ -149,11 +149,11 @@ const AdminShell: React.FC<Props> = ({ onClose, geminiKey, initialQuestions }) =
 
 // Вкладка «Підготовка справ» в адмінці: нарізка із заливкою та описи з ШІ-текстами.
 const CasesPrepAdmin: React.FC<{ geminiKey: string }> = ({ geminiKey }) => {
-  const [sub, setSub] = useState<'telegram' | 'bulk' | 'descriptions'>('telegram');
+  const [sub, setSub] = useState<'telegram' | 'bulk' | 'descriptions'>('bulk');
   return (
     <div className="space-y-3">
       <div className="flex gap-1 border-b">
-        {([['telegram', 'Нарізка й заливка'], ['bulk', 'Кілька описів'], ['descriptions', 'Описи й ШІ-тексти']] as [typeof sub, string][]).map(([k, label]) => (
+        {([['bulk', 'Підготовка справ'], ['descriptions', 'Управління завантаженими описами'], ['telegram', 'Старий формат заливки справ']] as [typeof sub, string][]).map(([k, label]) => (
           <button
             key={k}
             onClick={() => setSub(k)}
@@ -2609,7 +2609,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       if (!texts.some(t => t.box && t.page !== null)) {
         throw new Error(
           'у файлі немає координат, тож накласти тексти на PDF не можна. Заливайте справи як зазвичай, ' +
-            'а файл завантажте в «Описи й ШІ-тексти»: там зв\'яжемо їх за порядком на сторінці.'
+            'а файл завантажте у вкладці «Управління завантаженими описами»: там зв\'яжемо їх за порядком на сторінці.'
         );
       }
       if (data.pdfPages && data.pdfPages !== pdf.numPages) {
@@ -2781,6 +2781,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     // сторінки вже мають справи (логіка — src/lib/uploadGuard.ts).
     const descKey = `${archive.trim()}|${fund.trim()}|${opys.trim()}|${pdfName}`;
     let isNewDescription = false;
+    let fresh = [...groups.entries()];   // без справ, які вже в базі
+    let expected = fresh.length;
     {
       let st: Awaited<ReturnType<typeof tgApi.descriptionUploadStatus>>;
       setMsg('Перевіряю, чи опис уже завантажено…');
@@ -2810,12 +2812,31 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           return;
         }
       }
+      // Справа вже в базі (наприклад, відповідь сервера загубилась): вдруге не заливаємо.
+      const inBase = new Set(st.groupIds);
+      const already = fresh.filter(([gid]) => inBase.has(gid)).length;
+      if (already > 0) {
+        fresh = fresh.filter(([gid]) => !inBase.has(gid));
+        if (layer) {
+          const sent = [...groups.keys()].filter(gid => inBase.has(gid)).map(gid => ownTextIds(gid, fresh.map(([g]) => g)));
+          setAi(prev => prev && { ...prev, texts: prev.texts.filter(x => !sent.some(ids => ids.has(x.id))) });
+        }
+        setPageBoxes(prev => Object.fromEntries(
+          (Object.entries(prev) as [string, Box[]][]).map(([p, list]) => [p, list.filter(b => !inBase.has(b.groupId))]).filter(([, list]) => list.length > 0)
+        ));
+        if (fresh.length === 0) {
+          uploadRetryRef.current = null;
+          setMsg(`✅ Усі ці справи вже в базі: ${already}. Повторно нічого не заливали.`);
+          return;
+        }
+      }
+      expected = Math.max(st.expectedCases ?? 0, st.total + fresh.length);
       const retry = uploadRetryRef.current;
       const check = checkUpload({
         existingTotal: st.total,
         existingPages: st.pages,
         existingGroupIds: st.groupIds ?? [],
-        planned: [...groups.entries()].map(([groupId, items]) => ({ groupId, pages: items.map(i => i.page) })),
+        planned: fresh.map(([groupId, items]) => ({ groupId, pages: items.map(i => i.page) })),
         retryGroupIds: retry?.descKey === descKey ? retry.groupIds : null,
       });
       const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleString('uk-UA') : '—');
@@ -2827,7 +2848,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       if (check.kind === 'duplicate') {
         const reasons = [
           check.sameZones > 0
-            ? `${check.sameZones} із ${groups.size} справ, які ви заливаєте, ВЖЕ Є в боті (ті самі зони).`
+            ? `${check.sameZones} із ${fresh.length} справ, які ви заливаєте, ВЖЕ Є в боті (ті самі зони).`
             : '',
           check.overlapPages.length > 0
             ? `На цих сторінках ВЖЕ Є СПРАВИ: ${formatPages(check.overlapPages)}.`
@@ -2853,7 +2874,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     }
 
     // Новий опис створюється прихованим: учасники побачать його, коли адмін увімкне.
-    // Кількість перевірок наявного опису дозаливка не змінює (для цього є «Описи й ШІ-тексти»).
+    // Кількість перевірок наявного опису дозаливка не змінює (для цього є «Управління завантаженими описами»).
     let visibleNow = false;
     let aiColumns: number[] = [];   // яка колонка файлу ШІ йде в яке поле опису
     try {
@@ -2863,12 +2884,14 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         batchMode === 'ai_check' && isNewDescription ? neededChecks : null
       );
       visibleNow = r.enabled;
+      // Поки в базі менше справ, ніж тут записано, опис не ввімкнути.
+      if (batchMode === 'ai_check') await tgApi.expectCases(r.id, expected);
       if (layer) {
         if (
           r.spare_texts > 0 &&
           !window.confirm(
             `В описі вже є ШІ-тексти без справи: ${r.spare_texts}. Якщо вони з цих самих сторінок, то подвояться.\n\n` +
-              'Прибрати їх можна в «Описи й ШІ-тексти». Продовжити заливку?'
+              'Прибрати їх можна у вкладці «Управління завантаженими описами». Продовжити заливку?'
           )
         ) {
           setMsg('Заливку скасовано: в описі є ШІ-тексти без справи.');
@@ -2895,7 +2918,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     const getPageImage = makePageSource();
 
     // Збираємо групи (одна група = одна справа в каналі).
-    const groupsArr = [...groups.entries()].map(([gid, items]) => ({ gid, items }));
+    const groupsArr = fresh.map(([gid, items]) => ({ gid, items }));
     const total = groupsArr.length;
 
     setUploadDone(null);
@@ -3178,7 +3201,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             </label>
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Режим фіксується при заливці. Новий опис прихований від учасників, доки ви не ввімкнете його у «Описи й ШІ-тексти».
+            Режим фіксується при заливці. Новий опис прихований від учасників, доки ви не ввімкнете його у вкладці «Управління завантаженими описами».
           </div>
         </div>
         {batchMode === 'ai_check' ? (
@@ -3192,7 +3215,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
               onChange={e => setNeededChecks(Number(e.target.value))}
               className="border rounded px-2 py-1 text-sm w-16"
             />
-            <span className="text-slate-500">Для вже залитого опису змінюється в «Описи й ШІ-тексти».</span>
+            <span className="text-slate-500">Для вже залитого опису змінюється у вкладці «Управління завантаженими описами».</span>
           </label>
         ) : (
           <DescriptionSettingsFields value={descSettings} onChange={setDescSettings} defaults={descDefaults} />
@@ -3846,10 +3869,10 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
             {uploadDone.visible
               ? 'Опис увімкнено, учасники вже бачать ці справи.'
               : uploadDone.texts > 0
-                ? `Тексти ШІ залито разом зі справами: ${uploadDone.texts}. Опис поки прихований, увімкніть його в «Підготовка справ» → «Описи й ШІ-тексти».`
+                ? `Тексти ШІ залито разом зі справами: ${uploadDone.texts}. Опис поки прихований, увімкніть його в «Підготовка справ» → «Управління завантаженими описами».`
               : uploadDone.ai
-                ? 'Опис поки прихований. Далі в адмінці: «Підготовка справ» → «Описи й ШІ-тексти» → завантажити тексти й увімкнути опис.'
-                : 'Опис поки прихований. Увімкніть його в адмінці: «Підготовка справ» → «Описи й ШІ-тексти».'}
+                ? 'Опис поки прихований. Далі в адмінці: «Підготовка справ» → «Управління завантаженими описами» → завантажити тексти й увімкнути опис.'
+                : 'Опис поки прихований. Увімкніть його в адмінці: «Підготовка справ» → «Управління завантаженими описами».'}
           </div>
         </div>
       )}
@@ -5809,7 +5832,7 @@ const ProcessDescriptionView: React.FC<{ geminiKey: string }> = ({ geminiKey }) 
         setTgCache({ key, submissions: Array.isArray(r.submissions) ? r.submissions : [] });
         const notes = [
           r.unfinished ? `⚠ Ще не перевірено справ: ${r.unfinished}. В експорт вони не потраплять.` : '',
-          r.notCases ? `Визнано «не справою»: ${r.notCases}. В експорт не йдуть, переглянути можна у «Підготовка справ» → «Описи й ШІ-тексти».` : '',
+          r.notCases ? `Визнано «не справою»: ${r.notCases}. В експорт не йдуть, переглянути можна у «Підготовка справ» → «Управління завантаженими описами».` : '',
         ].filter(Boolean);
         setMsg(notes.join('\n'));
       } catch (e: any) {

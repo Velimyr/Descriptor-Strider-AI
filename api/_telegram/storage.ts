@@ -1938,6 +1938,9 @@ export interface DescriptionUploadStatus {
   done: number;
   pages: number[];            // відсортовані унікальні сторінки (з "3,4" — обидві)
   groupIds: string[];         // id зон (bbox.groupId) — щоб упізнати ту саму зону
+  // Де справа починається: id зони, сторінка й рамка [x, y, w, h]. Впізнає справу, коли id інший.
+  zones: Array<[string, number, number, number, number, number]>;
+  expectedCases: number | null;   // скільки справ має бути після заливки; null — не знаємо
   firstCreatedAt: string | null;
   lastCreatedAt: string | null;
   // Опис уже розпізнали, вивантажили й видалили з бази (null — ні).
@@ -1954,7 +1957,7 @@ export async function getDescriptionUploadStatus(
 ): Promise<DescriptionUploadStatus> {
   const { data: reg, error: regErr } = await db()
     .from(T.descriptions)
-    .select('id, mode, needed_checks, purged_at, archived_total')
+    .select('id, mode, needed_checks, purged_at, archived_total, expected_cases')
     .eq('archive', archive)
     .eq('fund', fund)
     .eq('opys', opys)
@@ -1981,12 +1984,15 @@ export async function getDescriptionUploadStatus(
   }
   const pages = new Set<number>();
   const groupIds = new Set<string>();
+  const zones: DescriptionUploadStatus['zones'] = [];
   let open = 0;
   let done = 0;
   for (const r of rows) {
     try {
-      const gid = JSON.parse(r.bbox || '{}')?.groupId;
-      if (gid) groupIds.add(String(gid));
+      const box = JSON.parse(r.bbox || '{}');
+      if (box?.groupId) groupIds.add(String(box.groupId));
+      const p = box?.parts?.[0];
+      if (box?.groupId && p) zones.push([String(box.groupId), Number(p.page), p.x, p.y, p.w, p.h]);
     } catch {
       // Старі/пошкоджені bbox — лишається перевірка за сторінками.
     }
@@ -2003,6 +2009,8 @@ export async function getDescriptionUploadStatus(
     done,
     pages: [...pages].sort((a, b) => a - b),
     groupIds: [...groupIds],
+    zones,
+    expectedCases: reg?.expected_cases ?? null,
     firstCreatedAt: rows[0]?.created_at ?? null,
     lastCreatedAt: rows[rows.length - 1]?.created_at ?? null,
     purged: reg?.purged_at ? { at: reg.purged_at, cases: Number(reg.archived_total || 0) } : null,

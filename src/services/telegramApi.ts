@@ -34,6 +34,14 @@ export class AdminUnauthorizedError extends Error {
   }
 }
 
+// Запит не дійшов або відповідь не повернулась: немає мережі чи сервер мовчить.
+export class NetworkError extends Error {
+  constructor() {
+    super('Немає зв’язку із сервером');
+    this.name = 'NetworkError';
+  }
+}
+
 export async function adminLogin(
   login: string,
   password: string,
@@ -61,7 +69,7 @@ async function call(path: string, init?: RequestInit) {
     Authorization: `Bearer ${getAdminToken()}`,
     ...((init?.headers as any) || {}),
   };
-  const res = await fetch(`/api/telegram${path}`, { ...init, headers });
+  const res = await fetch(`/api/telegram${path}`, { ...init, headers }).catch(() => { throw new NetworkError(); });
   if (res.status === 401) {
     clearAdminToken();
     throw new AdminUnauthorizedError();
@@ -168,6 +176,7 @@ export interface DescriptionRegistryRow {
   totalCases: number;
   liveCases: number;
   openCases: number;
+  expectedCases: number | null;
   pendingPoints: number;
   createdAt: string;
   exportedAt: string | null;
@@ -261,16 +270,21 @@ export const tgApi = {
     pointsRecognition?: number | null;
     pointsVerification?: number | null;
     difficulty?: 'normal' | 'hard';
-  }) => call('/admin/upload-case', { method: 'POST', body: JSON.stringify(payload) }),
+  }) =>
+    // Без обмеження часу запит, який завис через обрив мережі, тримав би заливку вічно.
+    call('/admin/upload-case', { method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000) }) as Promise<{ duplicate?: boolean }>,
   descriptionUploadStatus: (archive: string, fund: string, opys: string) =>
     call(
-      `/admin/description-upload-status?archive=${encodeURIComponent(archive)}&fund=${encodeURIComponent(fund)}&opys=${encodeURIComponent(opys)}`
+      `/admin/description-upload-status?archive=${encodeURIComponent(archive)}&fund=${encodeURIComponent(fund)}&opys=${encodeURIComponent(opys)}`,
+      { signal: AbortSignal.timeout(60_000) }
     ) as Promise<{
       total: number;
       open: number;
       done: number;
       pages: number[];
       groupIds: string[];
+      zones: Array<[string, number, number, number, number, number]>;
+      expectedCases: number | null;
       firstCreatedAt: string | null;
       lastCreatedAt: string | null;
       purged: { at: string; cases: number } | null;
@@ -350,6 +364,8 @@ export const tgApi = {
       method: 'POST',
       body: JSON.stringify({ ...d, mode, neededChecks }),
     }) as Promise<{ id: number; enabled: boolean; questions: Array<{ label: string; role: string }>; spare_texts: number }>,
+  expectCases: (id: number, expected: number | null) =>
+    call('/admin/description-expect', { method: 'POST', body: JSON.stringify({ id, expected }) }),
   toggleDescription: (d: DescKey, on: boolean) =>
     call('/admin/description-toggle', { method: 'POST', body: JSON.stringify({ ...d, on }) }),
   aiDescription: (id: number) => call(`/admin/ai-description/${id}`) as Promise<AiDescription>,

@@ -26,6 +26,10 @@ export const prepareDescription = (d: DescKey, mode: DescriptionMode, neededChec
 export const toggleDescription = (d: DescKey, on: boolean) =>
   rpc('description_toggle', { ...byKey(d), p_on: on });
 
+// Скільки справ має бути в описі після заливки; null — вважати повним, як є.
+export const expectCases = (id: number, expected: number | null) =>
+  rpc('description_expect', { p_id: id, p_expected: expected });
+
 // Текст, який адмін залив разом зі справою (нарізка за зонами ШІ).
 export interface AiCaseText { answers: string[]; page: number | null; box: number[] | null; link: 'manual' | 'weak' }
 

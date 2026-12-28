@@ -41,7 +41,7 @@ export const isCommentLabel = (label: string) => /коментар/i.test(label)
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-export const NEED_COLUMNS = 'невідомо, де яка колонка в цьому описі. Вкажіть їх: «Підготовка справ» → «Кілька описів» → «Колонки»';
+export const NEED_COLUMNS = 'невідомо, де яка колонка в цьому описі. Вкажіть їх у вкладці «Підготовка справ» кнопкою «Колонки» біля опису';
 
 export function parseAiTextFile(json: string, layoutFor?: (code: string) => ColumnLayout | undefined): AiTextFile {
   let data: any;

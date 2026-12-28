@@ -1,4 +1,4 @@
-// «Описи й ШІ-тексти»: що з описів бачать учасники, завантаження ШІ-текстів і
+// «Управління завантаженими описами»: що з описів бачать учасники, завантаження ШІ-текстів і
 // звірка, чи кожен текст потрапив до своєї справи.
 //
 // Зв'язки рахує браузер (src/lib/aiLinking.ts), база лише зберігає. Справу, яку вже
@@ -79,6 +79,19 @@ export const AiDescriptionsView: React.FC = () => {
       setMsg(on ? `✅ ${nameOf(d)} увімкнено.` : `✅ ${nameOf(d)} вимкнено.`);
     });
 
+  const acceptAsIs = (d: DescriptionRegistryRow) =>
+    run(async () => {
+      const ok = window.confirm(
+        `${nameOf(d)}: у базі ${d.liveCases} із ${d.expectedCases} справ.\n\n` +
+          'Краще долити решту: «Підготовка справ» → ті самі файли. Залиті справи не повторяться.\n\n' +
+          'Усе одно вважати опис повним? Справ, яких бракує, учасники не побачать.'
+      );
+      if (!ok) return;
+      await tgApi.expectCases(d.id!, null);
+      await load();
+      setMsg(`✅ ${nameOf(d)} вважаємо повним: ${d.liveCases} справ.`);
+    });
+
   if (openId !== null) {
     return (
       <AiDescriptionDetail
@@ -110,7 +123,7 @@ export const AiDescriptionsView: React.FC = () => {
       </div>
       {msg && <div className="text-sm whitespace-pre-wrap">{msg}</div>}
       {rows && list.length === 0 && (
-        <div className="text-sm text-slate-500">Незавершених описів немає. Щоб додати опис, відкрийте «Нарізка й заливка».</div>
+        <div className="text-sm text-slate-500">Незавершених описів немає. Щоб додати опис, відкрийте вкладку «Підготовка справ».</div>
       )}
       {list.length > 0 && (
         <div className="overflow-auto border rounded">
@@ -129,12 +142,16 @@ export const AiDescriptionsView: React.FC = () => {
             <tbody>
               {list.map(d => {
                 const ai = d.mode === 'ai_check';
+                const partial = ai && d.liveCases < (d.expectedCases || 0);
                 const mismatch = ai && d.liveCases !== d.texts;
                 return (
                   <tr key={keyOf(d)} className="border-t">
                     <td className="p-2 font-medium">{nameOf(d)}</td>
                     <td className="p-2">{MODE_LABEL[d.mode] || d.mode}</td>
-                    <td className="p-2 text-right">{d.liveCases}</td>
+                    <td className={`p-2 text-right ${partial ? 'bg-rose-100 text-rose-900 font-medium' : ''}`}>
+                      {partial ? `${d.liveCases} із ${d.expectedCases}` : d.liveCases}
+                      {partial && <div className="text-xs font-normal">залито не до кінця</div>}
+                    </td>
                     <td className="p-2 text-right">{d.liveCases - d.openCases}</td>
                     <td className={`p-2 text-right ${mismatch ? 'bg-amber-100 text-amber-900 font-medium' : ''}`}>
                       {ai ? d.texts : '—'}
@@ -157,9 +174,19 @@ export const AiDescriptionsView: React.FC = () => {
                             Тексти й зв'язки
                           </button>
                         )}
+                        {partial && !d.enabled && (
+                          <button
+                            onClick={() => acceptAsIs(d)}
+                            disabled={busy}
+                            className="px-2 py-1 border border-slate-300 rounded text-xs hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            Вважати повним
+                          </button>
+                        )}
                         <button
                           onClick={() => toggle(d)}
-                          disabled={busy}
+                          disabled={busy || (partial && !d.enabled)}
+                          title={partial && !d.enabled ? 'Спершу долийте решту справ' : undefined}
                           className={`px-2 py-1 rounded text-xs disabled:opacity-50 ${
                             d.enabled ? 'border border-slate-300 hover:bg-slate-50' : 'bg-emerald-600 text-white'
                           }`}

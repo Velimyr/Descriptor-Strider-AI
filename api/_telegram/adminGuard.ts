@@ -52,7 +52,7 @@ const ADMIN_ROUTES: Array<[RegExp, AdminScope[]]> = [
   [/^\/description-registry$/, ['cases', 'process']],
 
   // ШІ-перевірка: заливка, тексти, зв'язки, увімкнення опису
-  [/^\/description-(prepare|toggle)$/, ['cases']],
+  [/^\/description-(prepare|toggle|expect)$/, ['cases']],
   [/^\/ai-(description|texts)\/\d+$/, ['cases']],
   [/^\/ai-(texts-clear|links|settings)$/, ['cases']],
 
