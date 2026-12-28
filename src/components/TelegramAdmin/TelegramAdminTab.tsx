@@ -20,7 +20,8 @@ import {
 } from '../../lib/duplicateResolver';
 import { checkUpload, formatPages } from '../../lib/uploadGuard';
 import { readingOrder } from '../../lib/aiLinking';
-import { isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { savedLayout } from '../../lib/opysColumns';
+import { isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
 import { AiLayer, attachFree, caseText, confirmText, giveText, textsForPdf, usedTextIds, zonesFromTexts, type ZoneText } from '../../lib/aiZones';
 import { mergeAnswers } from '../../lib/mergeAnswers';
 import { cropBoxToDataUrl, cropCase, isCanvasBlank, RENDER_SCALE, renderPageToDataUrl, stackImagesVertically } from '../../lib/caseImage';
@@ -2596,7 +2597,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     setMsg('');
     setAiPending(null);
     try {
-      const data = parseAiTextFile(await file.text());
+      const data = parseAiTextFile(await file.text(), savedLayout);
+      if (data.needColumns) throw new Error(NEED_COLUMNS);
       const { texts, sameName, sources } = textsForPdf(data, pdfName);
       if (texts.length === 0) {
         throw new Error(`у файлі тексти кількох PDF (${sources.join(', ')}), але «${pdfName}» серед них немає.`);

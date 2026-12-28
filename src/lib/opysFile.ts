@@ -3,6 +3,7 @@
 // дати часто лежать в «аркушах», аркуші лівих сторінок не прив'язані до справ, а рамка
 // справи обрізає ту саму колонку. Чистий модуль без React і мережі.
 import type { AiFileText, AiTextFile } from './aiTextFile';
+import { layoutFields, sideOf, sorted, type ColumnField, type ColumnLayout, type SideColumns } from './opysColumns';
 
 interface Row {
   id: string;
@@ -24,6 +25,7 @@ interface Piece {
   lost: boolean;     // розпізнавання її пропустило, склали самі
   titleX: number;    // де починається колонка назв
   title: Row[]; date: Row[]; sheets: Row[]; num: Row[];
+  cells?: Array<{ field: ColumnField; rows: Row[] }>;   // коли колонки опису вказано
 }
 
 interface Columns { date: number; sheets: number; sheetsEnd: number; bottom: number }   // bottom — низ шапки
@@ -332,6 +334,247 @@ function spread(half: Piece[], rows: Row[], cols: Columns | null) {
   });
 }
 
+// Рукописний опис: файл не каже, з якої колонки рядок (kolonka порожня), і шапки не впізнати.
+// Назву впізнаємо за місцем: довгі рядки однієї ширини, ліворуч від них номер, праворуч
+// дати. Дати й аркуші тут не розкладаємо — їх беремо з готових полів справи.
+const HEADER_WORD = /назва|архдел|арьдел|архів|когда|^дела?$|^діла?$|^дла$|^нач|^кон|^прем/;
+function spreadByPlace(half: Piece[], rows: Row[]) {
+  const own = rows.filter(r => half.some(p => p.own.has(r.id)) && r.cx > Math.min(...half.map(p => p.x0)) - 0.015 && r.cx < Math.max(...half.map(p => p.x1)) + 0.01);
+  const long = own.filter(r => letters(r.text) >= 12);
+  if (long.length === 0) return;
+  const left = median(long.map(r => r.x0));
+  const ends = long.map(r => r.x1).sort((a, b) => a - b);
+  const right = ends[Math.floor(ends.length * 0.75)];
+  for (const r of own) {
+    const p = half.find(q => q.own.has(r.id) && r.cy > q.y0 - 0.02 && r.cy < q.y1 + 0.02) || half.find(q => q.own.has(r.id))!;
+    if (r.x1 < left + 0.005) { p.num.push(r); continue; }
+    if (r.x0 > right - 0.02) continue;
+    const short = letters(r.text) < 12;
+    // Продовження на наступній сторінці починається під шапкою: короткі обривки — це вона.
+    if (short && (p.part > 0 || HEADER_WORD.test(plain(r.text)))) continue;
+    // «56 о денежной претензіи»: номер, що злився з назвою.
+    const text = r.x0 < left - 0.015 ? r.text.replace(/^\d{1,3}[.:]?\s+(?=\p{L})/u, '') : r.text;
+    if (/\p{L}/u.test(text)) p.title.push({ ...r, text });
+  }
+}
+
+// ---------- Колонки, вказані для опису ----------
+
+const LONG = 12;   // літер у рядку, який точно з назви
+
+// Де починаються назви на кожному боці кожної сторінки: від цього місця відлічуємо колонки.
+function anchorsOf(halves: Map<string, Piece[]>, rows: Map<number, Row[]>): Map<string, number> {
+  const out = new Map<string, number>();
+  const shift = new Map<string, number[]>();
+  const leftOf = (l: Piece[]) => Math.min(...l.map(p => p.x0));
+  for (const [h, list] of halves) {
+    const x0 = leftOf(list) - 0.015;
+    const x1 = Math.max(...list.map(p => p.x1)) + 0.01;
+    const long = (rows.get(list[0].page) || []).filter(r => letters(r.text) >= LONG && r.cx > x0 && r.cx < x1 && list.some(p => p.own.has(r.id)));
+    if (long.length < 3) continue;
+    const a = median(long.map(r => r.x0));
+    out.set(h, a);
+    const side = h.split('|')[1];
+    shift.set(side, [...(shift.get(side) || []), a - leftOf(list)]);
+  }
+  for (const [h, list] of halves) {
+    if (out.has(h)) continue;
+    const known = shift.get(h.split('|')[1]) || [...shift.values()].flat();
+    out.set(h, leftOf(list) + (known.length ? median(known) : 0.1));
+  }
+  return out;
+}
+
+// Чи схожий шматок на вміст колонки: слово назви, що почалося трохи лівіше, — не номер.
+const fits = (s: string, f: ColumnField): boolean =>
+  f === 'order_no' || f === 'case_no' ? /^[№\s]*[\dIІl|]{1,5}\s?[а-гa-c]?[.,:)]?$/.test(s)
+    : f === 'page_count' ? !!sheetsOf(s)
+      : f === 'year_range' ? /\d/.test(s) || s.split(/\s+/).some(w => !!monthOf(w))
+        : letters(s) >= 2;
+
+// Рядок, що зайшов у сусідню колонку, ріжемо біля межі, але лише між словами.
+function cutRow(r: Row, side: SideColumns, anchor: number): Array<[number, Row]> {
+  const edges = side.cols.map(c => anchor + c.at);
+  const indexAt = (x: number) => { let i = 0; while (i + 1 < edges.length && x >= edges[i + 1]) i++; return i; };
+  for (let i = indexAt(r.x0) + 1; i < edges.length && edges[i] < r.x1; i++) {
+    const left = edges[i] - r.x0;
+    const right = r.x1 - edges[i];
+    if (left < 0.015 || right < 0.015) continue;
+    const at = Math.round((left / (r.x1 - r.x0)) * r.text.length);
+    let parts: [string, string] = [r.text, ''];
+    if (side.cols[i - 1].field === 'title' && side.cols[i].field === 'year_range') {
+      if (right > 0.035) parts = splitDateTail(r.text, at);
+    } else {
+      let far = 9;
+      for (let j = Math.max(1, at - 6); j <= Math.min(r.text.length - 1, at + 6); j++) {
+        if (!/\s/.test(r.text[j]) || Math.abs(j - at) >= far) continue;
+        const [a, b] = [r.text.slice(0, j).trim(), r.text.slice(j).trim()];
+        if (fits(a, side.cols[i - 1].field) && fits(b, side.cols[i].field)) [parts, far] = [[a, b], Math.abs(j - at)];
+      }
+    }
+    if (!parts[0] || !parts[1]) continue;
+    const a: Row = { ...r, text: parts[0], x1: edges[i], cx: (r.x0 + edges[i]) / 2 };
+    const b: Row = { ...r, text: parts[1], x0: edges[i], cx: (edges[i] + r.x1) / 2 };
+    return [...cutRow(a, side, anchor), ...cutRow(b, side, anchor)];
+  }
+  // Не розрізали — рядок належить колонці, у якій його більше.
+  let best = 0;
+  let most = -1;
+  edges.forEach((e, i) => {
+    const w = Math.min(r.x1, edges[i + 1] ?? 9) - Math.max(r.x0, i === 0 ? -9 : e);
+    if (w > most) [most, best] = [w, i];
+  });
+  return [[best, r]];
+}
+
+function spreadByLayout(half: Piece[], rows: Row[], side: SideColumns, anchor: number) {
+  const order = [...half].sort((a, b) => a.y0 - b.y0);
+  const left = Math.min(anchor + side.cols[0].at, ...half.map(p => p.x0)) - 0.015;
+  const right = anchor + side.end + 0.01;
+  const inHalf = rows.filter(r => r.cx > left && r.cx < right).sort((a, b) => a.cy - b.cy);
+  const lineH = median(inHalf.map(r => r.y1 - r.y0)) || 0.012;
+  const got = new Map<Piece, Row[]>();
+  for (const r of inHalf) {
+    const inside = (q: Piece) => along(q, r) > q.y0 - lineH && along(q, r) < q.y1 + lineH;
+    let p = order.find(q => q.own.has(r.id) && inside(q)) || order.find(q => q.own.has(r.id));
+    if (!p) {
+      p = [...order].reverse().find(q => along(q, r) > q.y0 - lineH * 0.4);
+      if (!p || along(p, r) > p.y1 + lineH * 1.6) continue;
+    }
+    got.set(p, [...(got.get(p) || []), r]);
+  }
+  for (const p of half) {
+    let mine = got.get(p) || [];
+    // Продовження справи починається під шапкою сторінки: усе над першим довгим рядком — це вона.
+    if (p.part > 0 && !mine.some(r => r.col)) {
+      const first = mine.filter(r => letters(r.text) >= LONG).map(r => r.y0).sort((a, b) => a - b)[0];
+      mine = first === undefined ? [] : mine.filter(r => r.cy > first - lineH * 0.3);
+    }
+    const cells = side.cols.map(c => ({ field: c.field, rows: [] as Row[] }));
+    const dateCol = side.cols.findIndex(c => c.field === 'year_range');
+    for (const row of mine) for (const [i, r] of cutRow(row, side, anchor)) {
+      const f = side.cols[i].field;
+      if (f === 'title') {
+        if (!r.col && letters(r.text) < LONG && HEADER_WORD.test(plain(r.text))) continue;
+        // Номер, що стоїть впритул до назви.
+        const before = side.cols[i - 1]?.field;
+        if ((before === 'order_no' || before === 'case_no') && r.x1 < anchor + 0.006 && fits(r.text, before)) { cells[i - 1].rows.push(r); continue; }
+        if (!/\p{L}/u.test(r.text) && r.text.length < 2) continue;
+        // «56 о денежной претензіи»: номер, що злився з назвою.
+        const numbered = r.x0 < anchor - 0.015 && (before === 'order_no' || before === 'case_no');
+        cells[i].rows.push(numbered ? { ...r, text: r.text.replace(/^\d{1,4}[.:]?\s+(?=\p{L})/u, '') } : r);
+      } else if (f === 'page_count' && dateCol >= 0 && /^[1IІ][78]\d\d/.test(r.text)) cells[dateCol].rows.push(r);
+      else cells[i].rows.push(r);
+    }
+    p.cells = cells;
+    for (const c of cells) {
+      if (c.field === 'title') p.title.push(...c.rows);
+      else if (c.field === 'year_range') p.date.push(...c.rows);
+      else if (c.field === 'page_count') p.sheets.push(...c.rows);
+      else if (c.field === 'order_no') p.num.push(...c.rows);
+    }
+  }
+}
+
+const HEADER_OF: Array<[ColumnField, RegExp]> = [
+  ['order_no', /^поряд/],
+  ['case_no', /^д.ловод|^делопр/],
+  ['title', /^заголов|^назва|^содерж|^наимен/],
+  ['year_range', /^дат|зак.нч|закинч|^оконч|крайн|^год/],
+  ['page_count', /^к.{0,2}ль|^к.?сть$|^арк|^лист/],
+  ['notes', /^зазнач|^прим[еі]/],
+];
+const USUAL: ColumnField[] = ['order_no', 'case_no', 'title', 'year_range', 'page_count', 'notes'];
+
+// Слова шапки над справами: яка графа де стоїть.
+function headerWords(rows: Row[], pieces: Piece[], halves: Map<string, Piece[]>): Map<ColumnField, { x0: number; x1: number }> {
+  const top = Math.min(...pieces.map(p => p.y0)) + 0.01;
+  // Сусідній бік розвороту має свою шапку: її слова сюди не беремо.
+  const x0 = Math.min(...pieces.map(p => p.x0));
+  const others = [...halves.values()].filter(l => l[0].page === pieces[0].page && l !== pieces).map(l => Math.min(...l.map(p => p.x0)));
+  const left = x0 - (others.some(x => x < x0) ? 0.01 : 0.03);
+  const right = Math.min(Math.max(...pieces.map(p => p.x1)) + 0.1, ...others.filter(x => x > x0).map(x => x - 0.01));
+  const out = new Map<ColumnField, { x0: number; x1: number }>();
+  for (const r of rows) {
+    if (r.cy >= top || r.col || r.cx < left || r.cx > right) continue;
+    const f = HEADER_OF.find(([, re]) => re.test(plain(r.text)))?.[0];
+    if (!f) continue;
+    const was = out.get(f);
+    out.set(f, was ? { x0: Math.min(was.x0, r.x0), x1: Math.max(was.x1, r.x1) } : { x0: r.x0, x1: r.x1 });
+  }
+  return out;
+}
+
+// Чи стоять графи у звичному порядку: номер, назва, дати, аркуші. false — точно ні.
+function usualOrder(heads: Array<Map<ColumnField, { x0: number; x1: number }>>): boolean {
+  const full = heads.filter(h => h.size >= 3);
+  const odd = full.filter(h => {
+    const xs = USUAL.filter(f => h.has(f)).map(f => h.get(f)!.x0);
+    return xs.some((x, i) => i > 0 && x <= xs[i - 1]);
+  });
+  return odd.length * 2 <= full.length;
+}
+
+// Колонки, з яких адмін починає: з шапки, а якщо її не прочитано — за місцем довгих рядків.
+function suggest(halves: Array<[string, Piece[]]>, allHalves: Map<string, Piece[]>, rows: Map<number, Row[]>, anchors: Map<string, number>): ColumnLayout {
+  const out: ColumnLayout = {};
+  const guessed: string[] = [];
+  for (const side of new Set(halves.map(([h]) => h.split('|')[1]))) {
+    const mine = halves.filter(([h]) => h.split('|')[1] === side);
+    const seen = new Map<ColumnField, Array<{ x0: number; x1: number }>>();
+    for (const [h, list] of mine) {
+      const a = anchors.get(h)!;
+      for (const [f, x] of headerWords(rows.get(list[0].page) || [], list, allHalves)) seen.set(f, [...(seen.get(f) || []), { x0: x.x0 - a, x1: x.x1 - a }]);
+    }
+    const found = [...seen].filter(([f, l]) => f === 'title' || l.length >= Math.max(1, mine.length * 0.3))
+      .map(([field, l]) => ({ field, x0: median(l.map(x => x.x0)), x1: median(l.map(x => x.x1)) }))
+      .sort((a, b) => a.x0 - b.x0);
+    const own = mine.flatMap(([h, list]) => (rows.get(list[0].page) || []).filter(r => list.some(p => p.own.has(r.id) && r.cx > p.x0 - 0.02 && r.cx < p.x1 + 0.02)).map(r => ({ x0: r.x0 - anchors.get(h)!, x1: r.x1 - anchors.get(h)!, long: letters(r.text) >= LONG })));
+    const at = (list: number[], q: number) => [...list].sort((a, b) => a - b)[Math.floor((list.length - 1) * q)] ?? 0;
+    const start = Math.min(-0.03, at(own.map(r => r.x0), 0.02) - 0.005);
+    const last = at(own.map(r => r.x1), 0.98) + 0.01;
+    if (found.length >= 3 && found.some(f => f.field === 'title') && found.some(f => f.field !== 'title' && f.field !== 'order_no' && f.field !== 'case_no')) {
+      out[side] = {
+        cols: found.map((f, i) => ({
+          field: f.field,
+          at: i === 0 ? Math.min(start, f.x0 - 0.01) : f.field === 'title' ? -0.012 : found[i - 1].field === 'title' ? f.x0 - 0.01 : (found[i - 1].x1 + f.x0) / 2,
+        })),
+        end: Math.max(last, found[found.length - 1].x1 + 0.01),
+      };
+      continue;
+    }
+    guessed.push(side);
+    const right = at(own.filter(r => r.long).map(r => r.x1), 0.75) + 0.002;
+    out[side] = { cols: [{ field: 'order_no', at: start }, { field: 'title', at: -0.012 }, { field: 'year_range', at: right }], end: Math.max(last, right + 0.03) };
+  }
+  const sure = Object.keys(out).find(s => !guessed.includes(s));
+  if (sure !== undefined) for (const s of guessed) out[s] = out[sure];
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, sorted(v)]));
+}
+
+// Сторінка для вибору колонок: рядки й боки з точкою відліку.
+export interface OpysPage {
+  page: number;
+  rows: Array<{ x0: number; y0: number; x1: number; y1: number; text: string }>;
+  halves: Array<{ side: string; anchor: number; y0: number; y1: number }>;
+}
+
+export function opysPages(d: any): OpysPage[] {
+  const rows = readRows(d);
+  const sure = d.spravy.map((s: any, i: number) => (s?.nomer_pevnyi ? i : -1)).filter((i: number) => i >= 0);
+  const list = sure.length ? d.spravy.slice(sure[0], sure[sure.length - 1] + 1) : d.spravy;
+  const { halves } = readPieces(list);
+  const anchors = anchorsOf(halves, rows);
+  const out = new Map<number, OpysPage>();
+  for (const [h, l] of halves) {
+    const page = l[0].page;
+    const o = out.get(page) || { page, rows: (rows.get(page) || []).map(({ x0, y0, x1, y1, text }) => ({ x0, y0, x1, y1, text })), halves: [] };
+    o.halves.push({ side: h.split('|')[1], anchor: anchors.get(h)!, y0: Math.min(...l.map(p => p.y0)), y1: Math.max(...l.map(p => p.y1)) });
+    out.set(page, o);
+  }
+  return [...out.values()].sort((a, b) => a.page - b.page);
+}
+
 // Справи, які розпізнавання не склало: рядки під шапкою, що не належать жодній справі,
 // і «продовження», над яким стоїть власний номер (перша справа колонки, приклеєна до
 // останньої справи попередньої). Вставляємо їх на своє місце, щоб номери йшли за порядком.
@@ -488,7 +731,7 @@ function readPieces(cases: any[]): { pieces: Piece[]; halves: Map<string, Piece[
   return { pieces, halves };
 }
 
-export function parseOpysFile(d: any): AiTextFile {
+export function parseOpysFile(d: any, layout?: ColumnLayout): AiTextFile {
   let cases: any[] = d.spravy;
   if (cases.length === 0) throw new Error('У файлі немає розпізнаних справ (spravy).');
   const rows = readRows(d);
@@ -511,11 +754,31 @@ export function parseOpysFile(d: any): AiTextFile {
 
   // Титул, передмова й підписи теж записані справами. Справжні — між першим і останнім певним номером.
   const sure = cases.map((s, i) => (s?.nomer_pevnyi ? i : -1)).filter(i => i >= 0);
-  const isCase = (k: number) => sure.length === 0 || (k >= sure[0] && k <= sure[sure.length - 1]);
+  let from = sure[0] ?? 0;
+  let to = sure[sure.length - 1] ?? cases.length - 1;
+  // Крайні номери бувають непевні. Якщо вони рівно продовжують ряд, це теж справи.
+  const follows = (a: any, b: any) => Number.isInteger(a?.nomer) && Number.isInteger(b?.nomer) && a.nomer > 0 && b.nomer > a.nomer && b.nomer - a.nomer <= 5;
+  const closing = (s: any) => /проверено|внесено|итого|(всего|дело под|дел[оа]? \S+ номер)/iu.test(cleanText(String(s?.nazva || '')));
+  while (from > 0 && follows(cases[from - 1], cases[from])) from--;
+  while (to < cases.length - 1 && follows(cases[to], cases[to + 1]) && !closing(cases[to + 1])) to++;
+  const isCase = (k: number) => k >= from && k <= to;
 
   const tableHalves = [...halves].filter(([, l]) => l.some(p => isCase(p.k)));
   const hasHeaders = tableHalves.filter(([h]) => cols.has(h)).length >= tableHalves.length * 0.6;
-  for (const [h, list] of halves) spread(list, rows.get(list[0].page) || [], cols.get(h) || null);
+  const allRows = [...rows.values()].flat();
+  const byPlace = cols.size === 0 && allRows.length > 0 && !allRows.some(r => r.col);
+  const anchors = anchorsOf(halves, rows);
+  // Порядок граф відомий, лише коли шапку прочитано й він звичний. Інакше його вказує адмін.
+  const usual = usualOrder(tableHalves.map(([, l]) => headerWords(rows.get(l[0].page) || [], l, halves)));
+  const needColumns = !layout && allRows.length > 0 && (!hasHeaders || !usual);
+  const suggested = layout || suggest(tableHalves.length ? tableHalves : [...halves], halves, rows, anchors);
+  for (const [h, list] of halves) {
+    const pageRows = rows.get(list[0].page) || [];
+    const side = layout && sideOf(layout, h.split('|')[1]);
+    if (side) spreadByLayout(list, pageRows, sorted(side), anchors.get(h)!);
+    else if (byPlace) spreadByPlace(list, pageRows);
+    else spread(list, pageRows, cols.get(h) || null);
+  }
 
   const real = cases.map((_, k) => k).filter(isCase);
   const numbers = real.map(k => (Number.isInteger(cases[k].nomer) ? (cases[k].nomer as number) : null));
@@ -535,13 +798,37 @@ export function parseOpysFile(d: any): AiTextFile {
   }
   const letterOf = (k: number) => suffix.get(k) || '';
 
+  // Рядки є не в кожному файлі, і не завжди вони прив'язані до справ та колонок. Тоді
+  // беремо поля, які розпізнавання склало саме (nazva, daty, arkushi).
+  const filledBy = new Map<number, Record<'title' | 'date' | 'sheets', boolean>>();
+  for (const p of pieces) {
+    const f = filledBy.get(p.k) || { title: false, date: false, sheets: false };
+    filledBy.set(p.k, { title: f.title || p.title.length > 0, date: f.date || p.date.length > 0, sheets: f.sheets || p.sheets.length > 0 });
+  }
+  let readyMade = 0;
+  const fromFile = (k: number): { title: string; date: string; sheets: string } => {
+    const f = filledBy.get(k)!;
+    const s = cases[k];
+    const str = (v: unknown) => String(v ?? '').trim();
+    // У рукописному описі назва без жодного довгого рядка буває шапкою наступної сторінки.
+    const header = byPlace && /на\s?зва/iu.test(str(s.nazva));
+    const title = f.title || header ? '' : joinTitle([str(s.nazva)]);
+    if (title && isCase(k)) readyMade++;
+    // Дату й аркуші — лише коли рядків справи немає зовсім: інакше їх уже розкладено.
+    if ((layout && allRows.length > 0) || (!byPlace && (f.title || f.date || f.sheets))) return { title, date: '', sheets: '' };
+    // Рік — не кількість аркушів.
+    const sheets = /^1[5-9]\d\d$/.test(str(s.arkushi)) ? '' : sheetsOf(str(s.arkushi));
+    return { title, date: cleanDate([str(s.daty), sheets ? '' : str(s.arkushi)]), sheets };
+  };
+
   const texts: AiFileText[] = [];
   const add = (p: Piece, first: boolean, group: number | undefined) => {
     const s = cases[p.k];
     const byLine = (a: Row, b: Row) => (Math.abs(along(p, a) - along(p, b)) < 0.005 ? a.x0 - b.x0 : along(p, a) - along(p, b));
     const pick = (list: Row[]) => [...list].sort(byLine).map(r => r.text);
     const sheets = [...new Set(pick(p.sheets).map(sheetsOf).filter(Boolean))];
-    const skip = !isCase(p.k) || (!first && firstPage.get(p.k) !== p.page && signature(p));
+    const empty = byPlace && !first && p.title.length === 0;   // під «продовженням» лише шапка
+    const skip = !isCase(p.k) || empty || (!first && firstPage.get(p.k) !== p.page && signature(p));
     const letter = letterOf(p.k);
     const at = place.get(p.k);
     const n = at === undefined ? null : numbers[at];
@@ -556,18 +843,23 @@ export function parseOpysFile(d: any): AiTextFile {
       }
       if (s.lost) warn.push('розпізнавання не виділило цю справу, зону складено з рядків');
       else if (n !== null && numbers.some((x, i) => x === n && i !== at && good.has(i) && letterOf(real[i]) === letter) && good.has(at)) warn.push(`номер ${n} повторюється`);
-      if (hasHeaders && !cols.has(p.half)) warn.push('на сторінці немає шапки таблиці');
+      if (!layout && hasHeaders && !cols.has(p.half)) warn.push('на сторінці немає шапки таблиці');
       if (sheets.length > 1) warn.push(`кілька чисел у колонці аркушів: ${sheets.join(', ')}`);
     }
+    const ready = first ? fromFile(p.k) : { title: '', date: '', sheets: '' };
     // Зона — за рядками справи й до кінця колонки аркушів.
-    const mine = [...p.title, ...p.date, ...p.sheets, ...p.num];
+    const mine = byPlace ? [] : p.cells ? p.cells.flatMap(x => x.rows) : [...p.title, ...p.date, ...p.sheets, ...p.num];
     const c = cols.get(p.half);
+    const own = layout && sideOf(layout, p.half.split('|')[1]);
     const pad = 0.007;
     const side = halves.get(p.half)!;
     const x0 = Math.max(0, Math.min(...side.map(q => q.x0), ...mine.map(r => r.x0)) - pad);
-    const x1 = Math.min(1, Math.max(p.x1, c ? c.sheetsEnd : 0, ...mine.map(r => r.x1)) + pad);
+    const x1 = Math.min(1, Math.max(p.x1, own ? anchors.get(p.half)! + own.end : c ? c.sheetsEnd : 0, ...mine.map(r => r.x1)) + pad);
     const y0 = Math.max(0, Math.min(...(mine.length ? mine.map(r => r.y0) : [p.y0])) - pad);
     const y1 = Math.min(1, Math.max(...(mine.length ? mine.map(r => r.y1) : [p.y1])) + pad);
+    const cell = (field: ColumnField, join: (rows: string[]) => string, glue: string) =>
+      (p.cells || []).filter(x => x.field === field).map(x => join(pick(x.rows))).filter(Boolean).join(glue);
+    const words = (list: string[]) => list.map(cleanText).filter(Boolean).join(' ');
     texts.push({
       source: String(d.fail_commons || ''),
       page: p.page,
@@ -575,11 +867,12 @@ export function parseOpysFile(d: any): AiTextFile {
       ord: texts.length,
       answers: [
         first && n !== null ? `${n}${letter}` : '',
-        '',
-        skip && !isCase(p.k) ? String(s.nazva || '').trim() : joinTitle(pick(p.title)),
-        cleanDate(pick(p.date)),
-        sheets[sheets.length - 1] || '',
-        '',
+        cell('case_no', words, ' '),
+        skip && !isCase(p.k) ? String(s.nazva || '').trim() : joinTitle(pick(p.title)) || ready.title,
+        // Початок і кінець бувають у двох окремих графах.
+        (p.cells ? cell('year_range', cleanDate, ' - ') : cleanDate(pick(p.date))) || ready.date,
+        sheets[sheets.length - 1] || ready.sheets,
+        cell('notes', words, ' '),
       ],
       tight: true,
       ...(group !== undefined && !skip ? { group } : {}),
@@ -589,7 +882,7 @@ export function parseOpysFile(d: any): AiTextFile {
   };
   cases.forEach((_, k) => {
     const mine = pieces.filter(p => p.k === k).sort((a, b) => a.part - b.part);
-    mine.forEach((p, i) => add(p, i === 0, mine.length > 1 ? k : undefined));
+    mine.forEach((p, i) => add(p, i === 0, mine.filter((q, j) => j === 0 || !byPlace || q.title.length > 0).length > 1 ? k : undefined));
   });
   if (texts.length === 0) throw new Error('У файлі немає координат справ (mistsia).');
 
@@ -599,9 +892,13 @@ export function parseOpysFile(d: any): AiTextFile {
   for (let n = have[0] ?? 0; n < (have[have.length - 1] ?? 0); n++) if (!seen.has(n)) gaps.push(n);
   const doubtful = texts.filter(t => t.warn && !t.skip).length;
   const count = (i: number) => new Set(texts.filter(t => !t.skip && t.answers[i]).map((t, j) => t.group ?? `-${j}`)).size;
+  const noTitle = real.length - count(2);
   const lost = cases.filter(s => s.lost);
   const notes = [
     lost.length ? `Справи, яких розпізнавання не виділило, відновлено з рядків: ${lost.map(s => s.nomer ?? 'без номера').join(', ')}.` : '',
+    needColumns ? (usual ? 'Шапку таблиці не прочитано, тому невідомо, де яка колонка.' : 'Колонки в цьому описі стоять не у звичному порядку.') + ' Вкажіть їх на сторінці.' : '',
+    noTitle > 0 ? `Без назви: ${noTitle} із ${real.length}.` : '',
+    readyMade ? `Назви взято з файлу як є, без розкладання за колонками: ${readyMade}. У них могли лишитися шматки дат.` : '',
     `Справ: ${real.length}. З датами: ${count(3)}, з кількістю аркушів: ${count(4)}.`,
     cases.length > real.length ? `Не схожі на справи (титул, передмова, підписи): ${cases.length - real.length}. Вони в списку «Тексти без зони».` : '',
     doubtful ? `Звірте номери або межі: ${doubtful}, ці зони бурштинові.` : '',
@@ -615,5 +912,8 @@ export function parseOpysFile(d: any): AiTextFile {
     withBox: texts.length,
     pdfPages: Number.isInteger(d.storinok_u_pdf) ? d.storinok_u_pdf : undefined,
     notes,
+    needColumns,
+    layout: allRows.length > 0 ? suggested : undefined,
+    has: layout ? COLUMNS.map(c => layoutFields(layout).has(c.role as ColumnField)) : undefined,
   };
 }

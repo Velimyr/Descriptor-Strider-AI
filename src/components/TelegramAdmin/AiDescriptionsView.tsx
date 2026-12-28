@@ -13,7 +13,8 @@ import {
   tgApi,
 } from '../../services/telegramApi';
 import { LinkPart, linkTexts } from '../../lib/aiLinking';
-import { AiTextFile, isCommentLabel, matchColumns, missingFields, onePerCase, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { savedLayout } from '../../lib/opysColumns';
+import { AiTextFile, isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, onePerCase, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
 import { AiFieldsTable } from './AiFieldsTable';
 
 const MODE_LABEL: Record<string, string> = {
@@ -265,7 +266,9 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
   const onFile = async (f: File) => {
     setMsg('');
     try {
-      setFile({ name: f.name, data: onePerCase(parseAiTextFile(await f.text())) });
+      const data = parseAiTextFile(await f.text(), savedLayout);
+      if (data.needColumns) throw new Error(NEED_COLUMNS);
+      setFile({ name: f.name, data: onePerCase(data) });
     } catch (e: any) {
       setFile(null);
       setMsg(`❌ ${f.name}: ${e.message}`);

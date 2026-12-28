@@ -7,15 +7,18 @@ import { AiTextFile, isCommentLabel, matchColumns, missingFields, parseAiTextFil
 import { caseText, fundOpys, type AiLayer } from '../../lib/aiZones';
 import { baseState, bulkCases, keyFromName, layerOf, remaining, type BulkCase, type InBase } from '../../lib/bulkUpload';
 import { cropCase, renderPageToDataUrl } from '../../lib/caseImage';
+import { savedLayout } from '../../lib/opysColumns';
 import { AiFieldsTable } from './AiFieldsTable';
+import { ColumnsEditor } from './ColumnsEditor';
 
-type Status = 'ready' | 'blocked' | 'running' | 'done' | 'stopped' | 'error';
+type Status = 'ready' | 'blocked' | 'columns' | 'running' | 'done' | 'stopped' | 'error';
 
 interface Item {
   code: string;            // «442-369»
   archive: string;
   json: File;
   data: AiTextFile | null;
+  hasRows: boolean;        // є рядки з координатами: колонки можна вказати
   cases: number;
   doubt: number;
   pdf: File | null;
@@ -28,11 +31,32 @@ interface Item {
 const STATUS: Record<Status, [string, string]> = {
   ready: ['готовий', 'text-slate-700'],
   blocked: ['не заливаємо', 'text-slate-500'],
+  columns: ['вкажіть колонки', 'text-amber-800'],
   running: ['заливаю', 'text-indigo-700'],
   done: ['залито', 'text-emerald-700'],
   stopped: ['зупинено', 'text-amber-800'],
   error: ['помилка', 'text-rose-700'],
 };
+
+// Прочитати файл опису з колонками, які для нього вказано.
+function readItem(text: string): Pick<Item, 'data' | 'cases' | 'doubt' | 'note' | 'hasRows'> {
+  const out = { data: null as AiTextFile | null, cases: 0, doubt: 0, note: '', hasRows: false };
+  try {
+    const data = parseAiTextFile(text, savedLayout);
+    const cases = bulkCases(layerOf('', data, [], []));
+    out.hasRows = !!data.layout;
+    out.cases = cases.length;
+    out.doubt = cases.filter(c => c.items.some(x => x.box.aiDoubt)).length;
+    const titles = data.columns.find(c => c.role === 'title')?.filled || 0;
+    if (cases.length === 0) out.note = 'у файлі немає справ';
+    else if (!data.needColumns && titles < cases.length / 2) {
+      out.note = titles === 0 ? 'у файлі не знайдено назв справ, лише номери' : `назви є лише у ${titles} справ із ${cases.length}`;
+    } else out.data = data;
+  } catch (e: any) {
+    out.note = e.message;
+  }
+  return out;
+}
 
 // Опис заливати не можна, і повторна спроба цього не змінить.
 class Refused extends Error {}
@@ -50,8 +74,10 @@ export const BulkUploadPanel: React.FC = () => {
   const [reading, setReading] = useState('');
   const [running, setRunning] = useState(false);
   const [msg, setMsg] = useState('');
+  const [editing, setEditing] = useState<Item | null>(null);
   const stopRef = useRef(false);
   const lockRef = useRef(false);
+  const touchedRef = useRef(false);   // адмін сам змінив поля — більше не підставляємо
 
   useEffect(() => {
     if (!running) return;
@@ -75,8 +101,29 @@ export const BulkUploadPanel: React.FC = () => {
     if (!archiveOf(i)) return { status: 'blocked', note: 'впишіть архів' };
     const s = baseState(keyOf(i), base);
     if (s.block) return { status: 'blocked', note: s.block };
+    if (i.data.needColumns) return { status: 'columns', note: 'Невідомо, де яка колонка в цьому описі' };
     return { status: 'ready', note: s.resume ? 'частину вже залито, продовжимо' : '' };
   };
+
+  // Галочки за замовчуванням: поля, які десь заповнено.
+  const defaults = (all: Item[]) => {
+    const cols = all.find(i => i.data)?.data?.columns;
+    if (!cols || touchedRef.current) return;
+    setShow(cols.map((_, c) => all.some(i => (i.data?.columns[c].filled || 0) > 0)));
+    setScore(cols.map(c => !isCommentLabel(c.label)));
+  };
+
+  const columnsSaved = async (item: Item) => {
+    setEditing(null);
+    const fresh = { ...item, ...readItem(await item.json.text()), status: 'ready' as Status };
+    const all = items.map(i => (i.code === item.code ? fresh : i));
+    setItems(all);
+    defaults(all);
+  };
+
+  // Поля, яких у таблиці цього опису немає, учасникам не показуємо.
+  const showFor = (i: Item) =>
+    show.map((v, c) => v && ((i.data?.has?.[c] ?? true) || !items.some(x => (x.data?.columns[c].filled || 0) > 0)));
 
   const addFiles = async (list: FileList | null) => {
     const files = [...(list || [])].filter(f => !f.name.startsWith('.'));
@@ -108,30 +155,17 @@ export const BulkUploadPanel: React.FC = () => {
         if (seen.has(code)) { twice.push(code); continue; }
         seen.add(code);
         if (['running', 'done'].includes(next.get(code)?.status || '')) continue;
-        const item: Item = { code, archive: key.archive, json: f, data: null, cases: 0, doubt: 0, pdf: null, picked: true, status: 'ready', note: '', done: 0 };
-        try {
-          item.data = parseAiTextFile(text);
-          const cases = bulkCases(layerOf(f.name, item.data, [], []));
-          item.cases = cases.length;
-          item.doubt = cases.filter(c => c.items.some(x => x.box.aiDoubt)).length;
-          if (cases.length === 0) { item.data = null; item.note = 'у файлі немає справ'; }
-        } catch (e: any) {
-          item.note = e.message;
-        }
+        const item: Item = { code, archive: key.archive, json: f, pdf: null, picked: true, status: 'ready', done: 0, ...readItem(text) };
         next.set(code, item);
       }
-      const all = [...next.values()]
-        .map(i => ({ ...i, pdf: nextPdfs.get(i.code) || i.pdf }))
+      const all: Item[] = [...next.values()]
+        .map(i => ({ ...i, pdf: (nextPdfs.get(i.code) as File | undefined) || i.pdf }))
         .sort((a, b) => a.code.localeCompare(b.code, 'uk', { numeric: true }));
       setReading('Перевіряю, що вже є в базі');
       setBase((await tgApi.descriptionRegistry()).descriptions);
       setPdfs(nextPdfs);
       setItems(all);
-      const cols = all.find(i => i.data)?.data?.columns;
-      if (cols && show.length === 0) {
-        setShow(cols.map((_, c) => all.some(i => (i.data?.columns[c].filled || 0) > 0)));
-        setScore(cols.map(c => !isCommentLabel(c.label)));
-      }
+      defaults(all);
       setMsg([
         skipped ? `Файлів .json іншого формату пропущено: ${skipped}.` : '',
         strange ? `PDF, у назві яких немає фонду й опису: ${strange}. Назвіть їх, наприклад, «f.0442op.0369.pdf».` : '',
@@ -156,13 +190,14 @@ export const BulkUploadPanel: React.FC = () => {
     if (data.length === 0) return null;
     return {
       columns: data[0].columns.map((c, k) => ({ ...c, filled: data.reduce((n, d) => n + d.columns[k].filled, 0) })),
-      texts: data[0].texts.filter(t => !t.skip),
+      texts: data.flatMap(d => d.texts.filter(t => !t.skip)),
     };
   }, [items]);
 
   const uploadOne = async (item: Item, onCase: () => void): Promise<'done' | 'stopped'> => {
     const key = keyOf(item);
-    const layer: AiLayer = layerOf(item.json.name, item.data!, show, score);
+    const shown = showFor(item);
+    const layer: AiLayer = layerOf(item.json.name, item.data!, shown, score);
     const cases = bulkCases(layer);
     const st = await tgApi.descriptionUploadStatus(key.archive, key.fund, key.opys);
     if (st.purged) throw new Refused('опис уже розпізнано й видалено з бази');
@@ -184,7 +219,7 @@ export const BulkUploadPanel: React.FC = () => {
       if (r.spare_texts > 0) throw new Refused('в описі вже є ШІ-тексти без справ. Приберіть їх в «Описи й ШІ-тексти»');
       let columns: number[];
       if (r.questions.length === 0 || st.total === 0) {
-        const { columns: c, ...settings } = planFields(layer.columns, show, score);
+        const { columns: c, ...settings } = planFields(layer.columns, shown, score);
         await tgApi.saveAiSettings(r.id, settings);
         columns = c;
       } else {
@@ -305,7 +340,7 @@ export const BulkUploadPanel: React.FC = () => {
     <div className="space-y-4 text-sm">
       <p className="text-slate-600 max-w-3xl">
         Виберіть теку, де лежать PDF описів і файли .json з розпізнаними справами. Пари складаються за номером фонду й опису.
-        PDF і .json можна додати й окремо, з різних тек.
+        PDF і .json можна додати й окремо, з різних тек. Якщо біля опису написано «вкажіть колонки», натисніть «Колонки» й покажіть їх на сторінці.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {picker('Вибрати теку', true)}
@@ -328,7 +363,7 @@ export const BulkUploadPanel: React.FC = () => {
           {fields && show.length > 0 && !running && (
             <details>
               <summary className="cursor-pointer">Поля й бали, однакові для всіх описів</summary>
-              <AiFieldsTable columns={fields.columns} texts={fields.texts} show={show} score={score} onShow={setShow} onScore={setScore} />
+              <AiFieldsTable columns={fields.columns} texts={fields.texts} show={show} score={score} onShow={v => { touchedRef.current = true; setShow(v); }} onScore={v => { touchedRef.current = true; setScore(v); }} />
             </details>
           )}
 
@@ -355,7 +390,7 @@ export const BulkUploadPanel: React.FC = () => {
                     onChange={e => setItems(prev => prev.map(i => ({ ...i, picked: e.target.checked })))}
                   />
                 </th>
-                <th>Опис</th><th>Справ</th><th>Звірити</th><th>Стан</th>
+                <th>Опис</th><th>Справ</th><th>Звірити</th><th>Стан</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -365,8 +400,8 @@ export const BulkUploadPanel: React.FC = () => {
                     <input
                       type="checkbox"
                       aria-label={`Заливати ${i.code}`}
-                      disabled={running || status === 'blocked' || status === 'done'}
-                      checked={i.picked && status !== 'blocked'}
+                      disabled={running || ['blocked', 'columns', 'done'].includes(status)}
+                      checked={i.picked && status !== 'blocked' && status !== 'columns'}
                       onChange={e => patch(i.code, { picked: e.target.checked })}
                     />
                   </td>
@@ -386,12 +421,18 @@ export const BulkUploadPanel: React.FC = () => {
                     {i.done > 0 && status !== 'done' && ` ${i.done} із ${i.cases}`}
                     {note && <div className="text-xs">{note}</div>}
                   </td>
+                  <td className="py-1.5">
+                    {i.hasRows && status !== 'done' && i.done === 0 && (
+                      <button onClick={() => setEditing(i)} disabled={running} className={btn}>Колонки</button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </>
       )}
+      {editing && <ColumnsEditor key={editing.code} code={editing.code} json={editing.json} pdf={editing.pdf} onClose={() => setEditing(null)} onSaved={() => void columnsSaved(editing)} />}
       {lonePdfs.length > 0 && <div className="text-xs text-slate-600">PDF без файлу ШІ: {lonePdfs.join(', ')}</div>}
       {msg && <div className="whitespace-pre-wrap">{msg}</div>}
     </div>

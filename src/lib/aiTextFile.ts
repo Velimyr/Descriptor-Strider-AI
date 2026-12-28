@@ -5,6 +5,8 @@
 // і про формат файлу не знає.
 import type { AiTextPayload } from '../services/telegramApi';
 import { mergeAnswers } from './mergeAnswers';
+import { fundOpys } from './aiZones';
+import type { ColumnLayout } from './opysColumns';
 import { isOpysFile, parseOpysFile } from './opysFile';
 import { inferColumnRole } from './tableColumns';
 
@@ -28,6 +30,9 @@ export interface AiTextFile {
   withBox: number;
   pdfPages?: number;        // скільки сторінок було в розпізнаному PDF
   notes?: string[];         // підсумок для адміна
+  needColumns?: boolean;    // невідомо, де яка колонка: заливати не можна, доки адмін не вкаже
+  layout?: ColumnLayout;    // колонки: вказані або припущення, з якого починати
+  has?: boolean[];          // які поля є в таблиці цього опису
 }
 
 // Окреме поле учасника: у ШІ-текстах його немає, у бали воно не йде.
@@ -36,14 +41,16 @@ export const isCommentLabel = (label: string) => /коментар/i.test(label)
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-export function parseAiTextFile(json: string): AiTextFile {
+export const NEED_COLUMNS = 'невідомо, де яка колонка в цьому описі. Вкажіть їх: «Підготовка справ» → «Кілька описів» → «Колонки»';
+
+export function parseAiTextFile(json: string, layoutFor?: (code: string) => ColumnLayout | undefined): AiTextFile {
   let data: any;
   try {
     data = JSON.parse(json);
   } catch {
     throw new Error('Файл не схожий на JSON.');
   }
-  if (isOpysFile(data)) return parseOpysFile(data);
+  if (isOpysFile(data)) return parseOpysFile(data, layoutFor?.(fundOpys(String(data.fail_commons || '')) || ''));
   const cols: any[] = Array.isArray(data?.tableStructure) ? data.tableStructure : [];
   const results: any[] = Array.isArray(data?.results) ? data.results : [];
   if (cols.length === 0) throw new Error('У файлі немає структури таблиці (tableStructure).');

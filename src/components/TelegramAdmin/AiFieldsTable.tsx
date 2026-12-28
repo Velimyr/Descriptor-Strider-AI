@@ -10,9 +10,13 @@ export const AiFieldsTable: React.FC<{
   onShow: (v: boolean[]) => void;
   onScore: (v: boolean[]) => void;
 }> = ({ columns, texts, show, score, onShow, onScore }) => {
-  const sample = texts.find(t => t.answers.some(Boolean));
+  const sample = (i: number) => texts.find(t => t.answers[i])?.answers[i];
   const set = (list: boolean[], i: number, v: boolean) => list.map((x, j) => (j === i ? v : x));
   return (
+    <>
+    <p className="text-xs text-slate-600 my-1">
+      «Показувати» – учасники бачать це поле й можуть його виправити. «Дає бали» – за виправлення в ньому нараховуються бали.
+    </p>
     <table className="w-full text-sm">
       <thead className="text-xs text-slate-500">
         <tr>
@@ -29,7 +33,7 @@ export const AiFieldsTable: React.FC<{
               {c.label}
               {c.filled === 0 && <span className="text-xs text-slate-500"> (скрізь порожнє)</span>}
             </td>
-            <td className="py-1 pr-2 text-xs text-slate-600 max-w-xs truncate">{sample?.answers[i]}</td>
+            <td className="py-1 pr-2 text-xs text-slate-600 max-w-xs truncate">{sample(i)}</td>
             <td className="py-1 text-center">
               <input
                 type="checkbox"
@@ -51,5 +55,6 @@ export const AiFieldsTable: React.FC<{
         ))}
       </tbody>
     </table>
+    </>
   );
 };
