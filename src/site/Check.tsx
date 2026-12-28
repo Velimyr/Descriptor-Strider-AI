@@ -145,6 +145,8 @@ function CaseCard({ c, busy, error, onAnswer }: {
   const form = useRef<any>(null);
   const firstField = useRef<any>(null);
   const edited = values.some((v, i) => clean(v) !== clean(before[i]));
+  // Самі лише позначки «порожнє» тексту не міняють: це те саме «Усе вірно».
+  const textEdited = values.some((v, i) => clean(unmark(v)) !== clean(unmark(before[i])));
   const hasText = before.some((v, i) => !c.fields[i].comment && unmark(v).trim());
 
   const update = (next: string[]) => {
@@ -178,7 +180,7 @@ function CaseCard({ c, busy, error, onAnswer }: {
       <Picture c={c} onShape={setTall} />
       <div className="work" ref={form}>
         <p className="hint">
-          {edited ? 'Перевірте свої виправлення ще раз і збережіть.'
+          {textEdited ? 'Перевірте свої виправлення ще раз і збережіть.'
             : hasText ? 'Порівняйте текст із картинкою. Помилку виправте просто в полі.'
               : 'ШІ не прочитав цю картинку. Внесіть текст самі або натисніть «Це не справа».'}
           {hasBlank && ' Порожнє поле заповніть з картинки. Якщо й там нічого немає, позначте «Поле порожнє».'}
@@ -193,7 +195,7 @@ function CaseCard({ c, busy, error, onAnswer }: {
         <div className="actions">
           {edited ? (
             <>
-              <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> Зберегти виправлення</button>
+              <button className="btn main" disabled={busy} onClick={main}><CheckIcon size={20} /> {textEdited || !hasText ? 'Зберегти виправлення' : 'Усе вірно'}</button>
               <button className="btn" disabled={busy} onClick={() => update(before)}><RotateCcw size={18} /> Скинути</button>
             </>
           ) : (
@@ -248,7 +250,8 @@ export function CheckScreen({ current, setCurrent, notify, onAnswered }: {
       const r: AnswerResult = await api.answer({ case_id: current.id, version: current.version, kind, answers });
       if (r.result === 'empty' || r.result === 'blank') return setError(REFUSED[r.result]);
       if (r.result === 'accepted') {
-        notify(kind === 'edit' && r.kind === 'ok' ? SAME_TEXT : DONE[kind]);
+        const marksOnly = answers?.every((v, i) => clean(unmark(v)) === clean(unmark(original(current)[i])));
+        notify(kind !== 'edit' || r.kind !== 'ok' ? DONE[kind] : marksOnly ? DONE.ok : SAME_TEXT);
         if (kind !== 'skip') onAnswered();
       } else {
         notify(REFUSED[r.result], 'warn');

@@ -6,7 +6,7 @@ import { AdminUnauthorizedError, NetworkError, tgApi } from '../../services/tele
 import { AiTextFile, defaultScore, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
 import { caseText, fundOpys, type AiLayer } from '../../lib/aiZones';
 import { baseState, bulkCases, keyFromName, layerOf, remaining, type BulkCase, type InBase } from '../../lib/bulkUpload';
-import { cropCase, renderPageToDataUrl } from '../../lib/caseImage';
+import { cropCase, pageSource } from '../../lib/caseImage';
 import { savedLayout } from '../../lib/opysColumns';
 import type { TableColumn } from '../../types';
 import { AiFieldsTable } from './AiFieldsTable';
@@ -71,6 +71,7 @@ export const BulkUploadPanel: React.FC = () => {
   const [archive, setArchive] = useState('');
   const [needed, setNeeded] = useState(2);
   const [score, setScore] = useState<boolean[]>([]);
+  const [ask, setAsk] = useState<boolean[]>([]);   // поля, про які питати, навіть якщо в описі їх ніде немає
   const [reading, setReading] = useState('');
   const [running, setRunning] = useState(false);
   const [msg, setMsg] = useState('');
@@ -245,7 +246,7 @@ export const BulkUploadPanel: React.FC = () => {
       if (st.expectedCases !== cases.length || st.total === 0) await tgApi.expectCases(r.id, cases.length);
       let columns: number[];
       if (r.questions.length === 0 || st.total === 0) {
-        const { columns: c, ...settings } = planFields(layer.columns, score);
+        const { columns: c, ...settings } = planFields(layer.columns, score, ask);
         await tgApi.saveAiSettings(r.id, settings);
         columns = c;
       } else {
@@ -254,16 +255,7 @@ export const BulkUploadPanel: React.FC = () => {
         columns = matchColumns(layer.columns, r.questions);
       }
 
-      // Справи йдуть за сторінками, тож пам'ятаємо лише кілька останніх.
-      const cache = new Map<number, string>();
-      const getPage = async (p: number, fresh = false) => {
-        if (fresh || !cache.has(p)) {
-          cache.delete(p);
-          cache.set(p, await renderPageToDataUrl(doc, p, 'print'));
-          if (cache.size > 3) cache.delete(cache.keys().next().value!);
-        }
-        return cache.get(p)!;
-      };
+      const getPage = pageSource(doc);
       for (const c of todo) {
         if (stopRef.current) return 'stopped';
         const r = await uploadCase(item, key, layer, c, columns, await cropCase(c.items, getPage));
@@ -414,7 +406,7 @@ export const BulkUploadPanel: React.FC = () => {
           {fields && score.length > 0 && !running && (
             <details>
               <summary className="cursor-pointer">Поля й бали, однакові для всіх описів</summary>
-              <AiFieldsTable columns={fields.columns} texts={fields.texts} score={score} onScore={v => { touchedRef.current = true; setScore(v); }} />
+              <AiFieldsTable columns={fields.columns} texts={fields.texts} score={score} onScore={v => { touchedRef.current = true; setScore(v); }} ask={ask} onAsk={setAsk} />
             </details>
           )}
 

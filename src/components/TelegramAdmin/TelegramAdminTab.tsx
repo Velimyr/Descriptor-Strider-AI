@@ -24,7 +24,7 @@ import { savedLayout } from '../../lib/opysColumns';
 import { defaultScore, isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
 import { AiLayer, attachFree, caseText, confirmText, giveText, textsForPdf, usedTextIds, zonesFromTexts, type ZoneText } from '../../lib/aiZones';
 import { mergeAnswers } from '../../lib/mergeAnswers';
-import { cropBoxToDataUrl, cropCase, isCanvasBlank, RENDER_SCALE, renderPageToDataUrl, stackImagesVertically } from '../../lib/caseImage';
+import { cropCase, isCanvasBlank, pageSource, RENDER_SCALE, renderPageToDataUrl } from '../../lib/caseImage';
 import { BulkUploadPanel } from './BulkUploadPanel';
 import { AiZonesPanel, type ZoneCase } from './AiZonesPanel';
 import { AiDescriptionsView } from './AiDescriptionsView';
@@ -2558,17 +2558,6 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     }
   };
 
-  // Картинка справи: фрагменти всіх її зон, склеєні в одну.
-  const makePageSource = () => {
-    // Кеш — щоб не рендерити ту саму сторінку двічі.
-    const cache = new Map<number, string>();
-    return async (p: number, fresh = false): Promise<string> => {
-      if (!fresh && cache.has(p)) return cache.get(p)!;
-      const dataUrl = !fresh && p === page ? pageImage : await renderPageToDataUrl(pdf, p);
-      cache.set(p, dataUrl);
-      return dataUrl;
-    };
-  };
   // ---------- Тексти ШІ на PDF ----------
   const applyAi = (layer: AiLayer, replace: boolean) => {
     let next: Record<number, Box[]>;
@@ -2672,11 +2661,11 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
         recognitionLanguage: localStorage.getItem('gemini_recognition_language') || undefined,
       });
       const columns = ai.columns.map((c, i): TableColumn => ({ id: `c${i}`, label: c.label, role: c.role as TableColumn['role'] }));
-      const getPageImage = makePageSource();
+      const getPage = pageSource(pdf);
       for (const gid of gids) {
         const items = groups.get(gid);
         if (!items) continue;
-        const rows: any[] = await service.processPage(await cropCase(items, getPageImage), columns.filter(c => !isCommentLabel(c.label)));
+        const rows: any[] = await service.processPage(await cropCase(items, getPage), columns.filter(c => !isCommentLabel(c.label)));
         const answers = mergeAnswers(
           ai.columns.map(c => c.role),
           rows.map(r => columns.map(c => String(r?.data?.[c.id] ?? '')))
@@ -2901,7 +2890,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           return;
         }
         if (r.questions.length === 0 || (isNewDescription && r.spare_texts === 0)) {
-          const { columns, ...settings } = planFields(layer.columns, layer.score);
+          const { columns, ...settings } = planFields(layer.columns, layer.score, layer.ask);
           await tgApi.saveAiSettings(r.id, settings);
           aiColumns = columns;
         } else {
@@ -2918,7 +2907,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       return;
     }
 
-    const getPageImage = makePageSource();
+    const getPage = pageSource(pdf);
 
     // Збираємо групи (одна група = одна справа в каналі).
     const groupsArr = fresh.map(([gid, items]) => ({ gid, items }));
@@ -2932,7 +2921,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     try {
       for (const { gid, items } of groupsArr) {
         // items уже відсортовані по (page, y).
-        const finalBase64 = await cropCase(items, getPageImage);
+        const finalBase64 = await cropCase(items, getPage);
         const text = layer ? caseTextOf(gid) : null;
         const firstPage = items[0].page;
         const allPages = [...new Set(items.map(i => i.page))];
@@ -3054,13 +3043,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
   const replaceBlankImages = async () => {
     if (!imgAudit || !imgAuditConfirmed || !pdf) return;
     const items = imgAudit.items;
-    const pageCache = new Map<number, string>();
-    const getPageImage = async (p: number, fresh = false): Promise<string> => {
-      if (!fresh && pageCache.has(p)) return pageCache.get(p)!;
-      const dataUrl = !fresh && p === page ? pageImage : await renderPageToDataUrl(pdf, p);
-      pageCache.set(p, dataUrl);
-      return dataUrl;
-    };
+    const getPage = pageSource(pdf);
     setBusy(true);
     setMsg('');
     let done = 0;
@@ -3075,19 +3058,8 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           /* нижче — помилка про відсутній bbox */
         }
         if (parts.length === 0) throw new Error(`У справи ${it.caseId} (стор. ${it.page}) немає збереженої рамки`);
-        const crops: string[] = [];
-        for (const part of parts) {
-          let crop = await cropBoxToDataUrl(await getPageImage(part.page), part);
-          if (crop.blank) crop = await cropBoxToDataUrl(await getPageImage(part.page, true), part);
-          if (crop.blank) {
-            throw new Error(
-              `Фрагмент справи на сторінці ${part.page} знову вийшов порожнім. ` +
-                `Перезавантажте вкладку адмінки, відкрийте той самий PDF і повторіть перевірку.`
-            );
-          }
-          crops.push(crop.dataUrl);
-        }
-        const r = await tgApi.replaceCaseImage(it.caseId, await stackImagesVertically(crops), it.dash);
+        const image = await cropCase(parts.map(part => ({ page: part.page, box: part })), getPage);
+        const r = await tgApi.replaceCaseImage(it.caseId, image, it.dash);
         done++;
         if (r.reset) reset++;
         setImgReplaceProgress({ done, total: items.length, reset });

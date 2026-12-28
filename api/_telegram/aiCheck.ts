@@ -30,6 +30,8 @@ const CAPTION_LIMIT = 1024; // підпис до фото в Telegram
 
 const caseTitle = (c: { archive: string; fund: string; opys: string }) => `${c.archive} ${c.fund}-${c.opys}`.trim();
 const hasText = (c: AiCase) => c.answers.some((a, i) => unmark(a).trim() && !isCommentField(c.questions[i]));
+// Чи змінено сам текст, а не лише поставлено позначки «порожнє».
+const textEdited = (c: AiCase) => !!c.edited && c.answers.some((a, i) => unmark(a) !== unmark(c.orig?.[i] ?? ''));
 const changed = (c: AiCase, i: number) => !!c.edited && c.answers[i] !== (c.orig?.[i] ?? '');
 export const quoteEsc = (s: string) => escapeHtml(s).replace(/"/g, '&quot;');
 
@@ -43,7 +45,7 @@ const visibleFields = (c: AiCase) =>
     }));
 
 function hint(c: AiCase, plain = false): string {
-  const text = c.edited ? (plain ? T.aiHintEditedPlain : T.aiHintEdited) : hasText(c) ? T.aiHintCheck : T.aiHintNoText;
+  const text = textEdited(c) ? (plain ? T.aiHintEditedPlain : T.aiHintEdited) : hasText(c) ? T.aiHintCheck : T.aiHintNoText;
   const blank = c.questions.some((q, i) => canBeEmpty(q) && isBlank(q, c.answers[i]));
   return blank ? `${text} ${T.aiHintBlank}` : text;
 }
@@ -89,49 +91,58 @@ export function plainCardText(c: AiCase): string {
 
 const cbData = (action: string, c: AiCase) => `ai:${action}:${c.version}:${c.case_id}`;
 
+// Поля, які лишилися порожніми від попередніх: їх позначають однією кнопкою.
+const emptyFields = (c: AiCase): number[] =>
+  c.questions.flatMap((q, i) =>
+    canBeEmpty(q) && !unmark(c.answers[i]).trim() && !((c.orig ?? c.answers)[i] ?? '').trim() ? [i] : []);
+
+function emptyRow(c: AiCase): any[][] {
+  const at = emptyFields(c);
+  if (at.length === 0) return [];
+  const names = at.map(i => c.questions[i].label).join(', ');
+  const what = at.length === 1 || names.length <= 34 ? `${T.aiMarkEmpty}: ${names}` : `${T.aiMarkEmptyMany}: ${at.length}`;
+  return [[{ text: `${at.every(i => isMarkedEmpty(c.answers[i])) ? '☑' : '☐'} ${what}`, callback_data: cbData('m', c) }]];
+}
+
+// Колір кнопки малюють нові версії Telegram, старі показують звичайну.
+const btn = (c: AiCase, text: string, action: string, style?: 'success' | 'primary' | 'danger') =>
+  ({ text, callback_data: cbData(action, c), ...(style ? { style } : {}) });
+
 export function cardKeyboard(c: AiCase): any {
-  // Перемикач «поле порожнє» для кожного незаповненого поля. Позначене попередніми
-  // людьми сюди не потрапляє: його міняють через «Виправити».
-  const marks = c.questions.flatMap((q, i) => {
-    const on = isMarkedEmpty(c.answers[i]);
-    if (!canBeEmpty(q) || !(on ? changed(c, i) && !unmark(c.orig?.[i] ?? '').trim() : isBlank(q, c.answers[i]))) return [];
-    return [[{ text: `${on ? '☑' : '☐'} ${T.aiMarkEmpty}: ${q.label}`, callback_data: cbData(`m${i}`, c) }]];
-  });
-  // Колір кнопки малюють нові версії Telegram, старі показують звичайну.
-  const btn = (text: string, action: string, style?: 'success' | 'primary' | 'danger') =>
-    ({ text, callback_data: cbData(action, c), ...(style ? { style } : {}) });
-  if (c.edited) {
-    return {
-      inline_keyboard: [
-        ...marks,
-        [btn(T.aiSaveButton, 'save', 'success')],
-        [btn(T.aiEditMoreButton, 'edit'), btn(T.aiResetButton, 'reset')],
-      ],
-    };
-  }
+  if (c.edited) return editKeyboard(c);
   const url = buildOpysUrl({ tgFileId: c.tg_file_id, sourcePdf: c.source_pdf, page: c.page });
   return {
     inline_keyboard: [
-      ...marks,
+      ...emptyRow(c),
       // Порожній текст підтверджувати нічого.
-      ...(hasText(c) ? [[btn(T.aiOkButton, 'ok', 'success')]] : []),
-      [btn(hasText(c) ? T.aiEditButton : T.aiEnterButton, 'edit', 'primary'), btn(T.aiNoCaseButton, 'no', 'danger')],
-      [btn(T.aiSkipButton, 'skip'), ...(url ? [{ text: T.opysButton, url }] : [])],
+      ...(hasText(c) ? [[btn(c, T.aiOkButton, 'ok', 'success')]] : []),
+      [btn(c, hasText(c) ? T.aiEditButton : T.aiEnterButton, 'edit', 'primary'), btn(c, T.aiNoCaseButton, 'no', 'danger')],
+      [btn(c, T.aiSkipButton, 'skip'), ...(url ? [{ text: T.opysButton, url }] : [])],
     ],
   };
 }
 
-function fieldsKeyboard(c: AiCase): any {
+// Виправлення: зберегти, позначити порожні або взяти інше поле — усе під однією карткою.
+function editKeyboard(c: AiCase): any {
+  const rows: any[][] = [];
+  let half: any = null;   // короткі назви стають по дві в ряд
+  c.questions.forEach((q, i) => {
+    const b = { text: `✏ ${q.label}`, callback_data: cbData(`f${i}`, c) };
+    if (q.label.length > 18) return void rows.push([b]);
+    if (half) { half.push(b); half = null; }
+    else rows.push((half = [b]));
+  });
   return {
     inline_keyboard: [
-      ...c.questions.map((q, i) => {
-        const v = unmark(c.answers[i]).trim();
-        const text = `${q.label}: ${v || (isMarkedEmpty(c.answers[i]) ? T.aiEmptyValue : '—')}`;
-        return [{ text: text.length > 40 ? `${text.slice(0, 39)}…` : text, callback_data: cbData(`f${i}`, c) }];
-      }),
-      // Mini App: довгу назву зручніше правити в полі, ніж окремим повідомленням.
-      ...(siteUrl() ? [[{ text: T.aiSiteEditButton, web_app: { url: `${siteUrl()}/` } }]] : []),
-      [{ text: T.aiBackButton, callback_data: cbData('menu', c) }],
+      ...emptyRow(c),
+      // Самі лише позначки «порожнє» тексту не міняють: це те саме «Усе вірно».
+      ...(c.edited ? [[btn(c, textEdited(c) || !hasText(c) ? T.aiSaveButton : T.aiOkButton, 'save', 'success')]] : []),
+      ...rows,
+      [
+        c.edited ? btn(c, T.aiResetButton, 'reset') : btn(c, T.aiBackButton, 'menu'),
+        // Mini App: довгу назву зручніше правити в полі, ніж окремим повідомленням.
+        ...(siteUrl() ? [{ text: T.aiSiteEditButton, web_app: { url: `${siteUrl()}/` } }] : []),
+      ],
     ],
   };
 }
@@ -266,13 +277,13 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
       return;
     }
     await submit(chatId, messageId, user, toast, {
-      caseId, kind: 'edit', version: c.version, answers: c.answers, next: true,
+      caseId, kind: 'edit', version: c.version, answers: c.answers, next: true, marksOnly: !textEdited(c),
     });
     return;
   }
   if (action === 'edit') {
     await toast();
-    const kb = fieldsKeyboard(c);
+    const kb = editKeyboard(c);
     if (!(await setMarkup(chatId, messageId, kb))) await sendMessage(chatId, T.aiPickField, { reply_markup: kb });
     return;
   }
@@ -281,11 +292,10 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
     return;
   }
   if (action === 'm') {
-    const i = Number(idx);
-    const q = c.questions[i];
-    if (!q || !canBeEmpty(q) || unmark(c.answers[i]).trim()) return void (await toast(T.aiFieldDone));
-    const on = !isMarkedEmpty(c.answers[i]);
-    const next = withAnswer(c, i, on ? EMPTY_MARK : '');
+    const at = emptyFields(c);
+    if (at.length === 0) return void (await toast(T.aiFieldDone));
+    const on = !at.every(i => isMarkedEmpty(c.answers[i]));
+    const next = at.reduce((x, i) => withAnswer(x, i, on ? EMPTY_MARK : ''), c);
     // Картку не надсилаємо заново: міняються лише кнопки під нею.
     await Promise.all([
       toast(on ? T.aiMarkedEmpty : T.aiUnmarkedEmpty),
@@ -396,11 +406,12 @@ async function submit(
   messageId: number | undefined,
   user: BotUser,
   toast: (text?: string) => Promise<unknown>,
-  a: { caseId: string; kind: AiAction; version: number; answers?: string[]; next: boolean }
+  a: { caseId: string; kind: AiAction; version: number; answers?: string[]; next: boolean; marksOnly?: boolean }
 ): Promise<void> {
   let r: AiSubmitResult;
   try {
-    r = await submitAiCase({ ...a, tgId: user.tgId });
+    const { marksOnly: _marks, ...answer } = a;
+    r = await submitAiCase({ ...answer, tgId: user.tgId });
   } catch (e: any) {
     // База відкочує дію повністю, тож натиснути ще раз безпечно.
     console.error('ai_submit failed', a.caseId, e?.message || e);
@@ -410,7 +421,7 @@ async function submit(
   const accepted = r.result === 'accepted';
   // Людина правила, але різниці для балів немає: пояснюємо, чому це «Усе вірно».
   const text = accepted
-    ? T[a.kind === 'edit' && r.kind === 'ok' ? 'aiToastSameText' : ACCEPT_TOAST[r.kind]]
+    ? T[a.kind === 'edit' && r.kind === 'ok' && !a.marksOnly ? 'aiToastSameText' : ACCEPT_TOAST[r.kind]]
     : T[RESULT_TOAST[r.result as keyof typeof RESULT_TOAST]];
   // Справа лишилася за людиною: кнопки потрібні, щоб дописати.
   const unfinished = r.result === 'empty' || r.result === 'blank';

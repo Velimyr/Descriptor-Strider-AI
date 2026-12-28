@@ -1307,12 +1307,13 @@ $$;
 
 -- Чи є поле, яке не заповнили й не позначили порожнім (позначка — «∅» замість тексту,
 -- див. src/lib/emptyField.ts). Порядковий номер і назва порожніми бути не можуть,
--- коментар необов'язковий.
+-- коментар необов'язковий. Поле з "empty": true адмін позначив порожнім для всього опису.
 create or replace function botdev_ai_blank(p_questions jsonb, p_answers jsonb)
 returns boolean language sql immutable as $$
   select exists (
     select 1 from jsonb_array_elements(coalesce(p_questions, '[]'::jsonb)) with ordinality q(v, i)
      where coalesce(q.v->>'label', '') !~* 'коментар'
+       and not (coalesce(q.v->>'empty', '') = 'true' and coalesce(q.v->>'role', '') not in ('order_no', 'title'))
        and case when q.v->>'role' in ('order_no', 'title')
              then botdev_ai_norm(p_answers ->> (q.i - 1)::int) = ''
              else btrim(coalesce(p_answers ->> (q.i - 1)::int, '')) = '' end);
@@ -1468,6 +1469,22 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 revoke all on function botdev_ai_settings(bigint, int, jsonb, int[]) from public, anon, authenticated;
+
+-- Поля, порожні в усьому описі: людей про них не питаємо. На бали не впливає, тож
+-- міняти можна й посеред перевірки. p_fields — номери полів від 0, решта знімається.
+create or replace function botdev_ai_empty_fields(p_id bigint, p_fields int[])
+returns jsonb language plpgsql security definer as $$
+begin
+  update botdev_descriptions d
+     set questions = (select coalesce(jsonb_agg(
+           case when (q.i - 1)::int = any(p_fields) and coalesce(q.v->>'role', '') not in ('order_no', 'title')
+                then q.v || '{"empty": true}'::jsonb else q.v - 'empty' end order by q.i), '[]'::jsonb)
+           from jsonb_array_elements(d.questions) with ordinality q(v, i))
+   where d.id = p_id and d.mode = 'ai_check' and d.purged_at is null;
+  if not found then return jsonb_build_object('ok', false, 'error', 'not_found'); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function botdev_ai_empty_fields(bigint, int[]) from public, anon, authenticated;
 
 -- Прибрати всі ШІ-тексти опису (щоб завантажити інший файл). Лише для прихованого
 -- опису, який ще ніхто не перевіряв.

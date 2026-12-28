@@ -1257,10 +1257,19 @@ router.post('/admin/ai-settings', aiRoute(async req => {
   const { saveAiSettings } = await import('../_core/aiDescriptions.js');
   const { id, neededChecks, questions, scoredFields } = req.body || {};
   const qs = Array.isArray(questions)
-    ? questions.map((q: any) => ({ label: String(q?.label || ''), role: String(q?.role || 'none') }))
+    ? questions.map((q: any) => ({
+        label: String(q?.label || ''), role: String(q?.role || 'none'), ...(q?.empty === true ? { empty: true } : {}),
+      }))
     : null;
   const scored = Array.isArray(scoredFields) ? scoredFields.map(Number).filter(n => Number.isInteger(n) && n >= 0) : null;
   return saveAiSettings(idOf(id), { neededChecks: neededOf(neededChecks), questions: qs, scoredFields: scored });
+}));
+
+router.post('/admin/ai-empty-fields', aiRoute(async req => {
+  const { saveAiEmptyFields } = await import('../_core/aiDescriptions.js');
+  const fields = req.body?.fields;
+  if (!Array.isArray(fields) || !fields.every((n: any) => Number.isInteger(n) && n >= 0)) throw badRequest('fields: int[]');
+  return saveAiEmptyFields(idOf(req.body?.id), fields);
 }));
 
 // ----------- Архівні поганці й бонуси -----------

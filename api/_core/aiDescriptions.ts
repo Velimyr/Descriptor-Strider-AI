@@ -3,7 +3,7 @@
 // (розділ «ШІ-ПЕРЕВІРКА» у supabase/schema.sql); тут лише виклики й формат.
 import { db, getDisplayNamesMap, T } from '../_telegram/storage.js';
 import type { Strike } from './villains.js';
-import { unmark } from '../../src/lib/emptyField.js';
+import { unmark, withDefault } from '../../src/lib/emptyField.js';
 
 const PREFIX = process.env.TABLE_PREFIX ?? 'bot_';
 
@@ -48,7 +48,7 @@ export async function addAiCase(d: DescKey, c: {
   if (error) throw error;
 }
 
-export interface AiQuestion { label: string; role: string }
+export interface AiQuestion { label: string; role: string; empty?: boolean }
 
 export const saveAiSettings = (
   id: number,
@@ -60,6 +60,10 @@ export const saveAiSettings = (
     p_questions: s.questions ?? null,
     p_scored: s.scoredFields ?? null,
   });
+
+// Поля, порожні в усьому описі. Можна міняти й тоді, коли справи вже перевіряють.
+export const saveAiEmptyFields = (id: number, fields: number[]) =>
+  rpc('ai_empty_fields', { p_id: id, p_fields: fields });
 
 export const clearAiTexts = (id: number) => rpc('ai_texts_clear', { p_id: id });
 
@@ -291,7 +295,7 @@ export interface AiSubmitResult {
 export function alignCase(c: AiCase | null): AiCase | null {
   if (!c) return null;
   const questions = Array.isArray(c.questions) ? c.questions : [];
-  return { ...c, questions, answers: questions.map((_, i) => String(c.answers?.[i] ?? '')) };
+  return { ...c, questions, answers: questions.map((q, i) => withDefault(q, String(c.answers?.[i] ?? ''))) };
 }
 
 export async function nextAiCase(tgId: string, source = 'bot'): Promise<AiCase | null> {

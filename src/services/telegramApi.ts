@@ -110,7 +110,7 @@ export interface AiDescription extends DescKey {
   id: number;
   enabled: boolean;
   neededChecks: number;
-  questions: Array<{ label: string; role: string }>;
+  questions: Array<{ label: string; role: string; empty?: boolean }>;
   scoredFields: number[];
   cases: AiCaseRow[];
 }
@@ -393,8 +393,11 @@ export const tgApi = {
     call('/admin/ai-links', { method: 'POST', body: JSON.stringify({ id, pairs, reset }) }) as Promise<{ saved: number }>,
   saveAiSettings: (
     id: number,
-    s: { neededChecks?: number; questions?: Array<{ label: string; role: string }>; scoredFields?: number[] }
+    s: { neededChecks?: number; questions?: Array<{ label: string; role: string; empty?: boolean }>; scoredFields?: number[] }
   ) => call('/admin/ai-settings', { method: 'POST', body: JSON.stringify({ id, ...s }) }),
+  // Номери полів, порожніх у всьому описі.
+  saveAiEmptyFields: (id: number, fields: number[]) =>
+    call('/admin/ai-empty-fields', { method: 'POST', body: JSON.stringify({ id, fields }) }),
 
   descriptionRegistry: () =>
     call('/admin/description-registry') as Promise<{ descriptions: DescriptionRegistryRow[] }>,

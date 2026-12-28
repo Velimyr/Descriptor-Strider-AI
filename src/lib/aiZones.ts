@@ -21,6 +21,7 @@ export interface AiLayer {
   fileName: string;
   columns: AiTextColumn[];
   score: boolean[];   // які дають бали
+  ask?: boolean[];    // про які питати, навіть якщо в описі їх ніде немає
   texts: ZoneText[];
   notes?: string[];   // підсумок файлу: пропущені номери, відкинуті записи
 }

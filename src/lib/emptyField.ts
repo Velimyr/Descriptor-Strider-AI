@@ -3,7 +3,8 @@
 // для них це той самий порожній текст. Ті самі правила перевіряє SQL (ai_blank).
 export const EMPTY_MARK = '∅';
 
-export interface FieldInfo { label: string; role?: string }
+// empty — адмін знає, що це поле порожнє в усьому описі: у кожній справі воно вже позначене.
+export interface FieldInfo { label: string; role?: string; empty?: boolean }
 
 const isComment = (f: FieldInfo) => /коментар/i.test(f.label);
 // Порядковий номер і назва є в кожній справі, тож порожніми бути не можуть.
@@ -14,6 +15,10 @@ export const canBeEmpty = (f: FieldInfo) => !isRequired(f) && !isComment(f);
 
 // Значення без позначки — для показу, пошуку й експорту.
 export const unmark = (value: string) => (isMarkedEmpty(value) ? '' : value);
+
+// Відповідь із позначкою, яку для цього поля поставив адмін.
+export const withDefault = (f: FieldInfo, value: string) =>
+  f.empty && canBeEmpty(f) && !value.trim() ? EMPTY_MARK : value;
 
 // Поле не заповнене й не позначене порожнім. Коментар необов'язковий.
 export function isBlank(f: FieldInfo, value: string): boolean {

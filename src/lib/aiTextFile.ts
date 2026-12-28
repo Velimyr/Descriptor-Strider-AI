@@ -6,6 +6,7 @@
 import type { AiTextPayload } from '../services/telegramApi';
 import { mergeAnswers } from './mergeAnswers';
 import { fundOpys } from './aiZones';
+import { canBeEmpty } from './emptyField';
 import type { ColumnLayout } from './opysColumns';
 import { isOpysFile, parseOpysFile } from './opysFile';
 import { inferColumnRole } from './tableColumns';
@@ -102,7 +103,7 @@ export function matchColumns(columns: Array<{ label: string; role: string }>, fi
   });
 }
 
-export interface AiField { label: string; role: string }
+export interface AiField { label: string; role: string; empty?: boolean }
 
 // Поля учасника задає перелік «Питання» в адмінці, а не файл: чого у файлі немає, те
 // порожнє, і людина може вписати його з картинки. Поле коментаря є завжди.
@@ -136,9 +137,12 @@ export interface FieldsPlan {
   columns: number[];   // яку колонку взяти для кожного поля
 }
 
-// Поля нового опису. columns — уже з переліку адмінки (toAdminFields).
-export const planFields = (columns: AiTextColumn[], score: boolean[]): FieldsPlan => ({
-  questions: columns.map(({ label, role }) => ({ label, role })),
+// Поля нового опису. columns — уже з переліку адмінки (toAdminFields). Поле, порожнє в
+// усіх справах, одразу позначаємо порожнім, якщо адмін не зняв цього (ask[i] — питати людей).
+export const planFields = (columns: AiTextColumn[], score: boolean[], ask: boolean[] = []): FieldsPlan => ({
+  questions: columns.map((c, i) => ({
+    label: c.label, role: c.role, ...(c.filled === 0 && canBeEmpty(c) && !ask[i] ? { empty: true } : {}),
+  })),
   scoredFields: columns.map((_, i) => i).filter(i => score[i]),
   columns: columns.map((_, i) => i),
 });

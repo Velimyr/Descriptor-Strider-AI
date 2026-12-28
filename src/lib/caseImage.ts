@@ -3,7 +3,14 @@
 
 export interface CropBox { x: number; y: number; w: number; h: number; rotation?: number }
 
-export const RENDER_SCALE = 3.0; // високий dpi для якості кропів
+export const RENDER_SCALE = 3.0; // сторінка на екрані адмінки; справи ріжемо з renderPageCanvas
+
+// Стискаємо в JPEG лише раз, наприкінці: кожне проміжне стиснення розмиває літери.
+const CASE_JPEG_QUALITY = 0.88;
+// Більше Telegram однаково зменшить сам (найбільший розмір фото — 2560×2560).
+const MAX_PHOTO_SIDE = 2560;
+const MAX_PAGE_SIDE = 6000; // щоб величезний скан не з'їв пам'ять вкладки
+const PAINT_IMAGE = 85;     // pdfjs OPS.paintImageXObject
 
 // Однотонний кроп (білий/чорний прямокутник) — ознака того, що фоновий рендер
 // сторінки pdf.js повернув порожній аркуш. Так у канал пішли 60 білих справ
@@ -44,55 +51,78 @@ export const renderPageToDataUrl = async (doc: any, pageNum: number, intent: 'di
   return canvas.toDataURL('image/jpeg', 0.92);
 };
 
-// Кропає bbox і повертає JPEG-dataURL (з префіксом) + чи кроп однотонний.
-export const cropBoxToDataUrl = async (
-  sourceDataUrl: string,
-  box: CropBox
-): Promise<{ dataUrl: string; blank: boolean }> => {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      // Math.max(1, ...) — дуже тонкий/куций box інакше округлюється до 0px і
-      // Telegram відкидає таке фото з PHOTO_INVALID_DIMENSIONS.
-      canvas.width = Math.max(1, Math.round(box.w * img.width));
-      canvas.height = Math.max(1, Math.round(box.h * img.height));
-      const ctx = canvas.getContext('2d')!;
-      if (box.rotation) {
-        // Розкручуємо джерело так, щоб повернутий прямокутник став вісь-вирівняним
-        // у вихідному канвасі. Точне обернення трансформації, яку ми
-        // використовуємо при рендері в редакторі.
-        const cx = (box.x + box.w / 2) * img.width;
-        const cy = (box.y + box.h / 2) * img.height;
-        ctx.translate(canvas.width / 2, canvas.height / 2);
-        ctx.rotate((-box.rotation * Math.PI) / 180);
-        ctx.translate(-cx, -cy);
-        ctx.drawImage(img, 0, 0);
-      } else {
-        ctx.drawImage(
-          img,
-          box.x * img.width,
-          box.y * img.height,
-          box.w * img.width,
-          box.h * img.height,
-          0,
-          0,
-          canvas.width,
-          canvas.height
-        );
-      }
-      resolve({ dataUrl: canvas.toDataURL('image/jpeg', 0.85), blank: isCanvasBlank(canvas) });
-    };
-    img.src = sourceDataUrl;
-  });
+// Масштаб, за якого піксель рендеру дорівнює пікселю скану: менший губить літери,
+// більший лише роздуває файл. Скан — найбільша картинка на сторінці.
+const scanScale = async (page: any, intent: 'display' | 'print'): Promise<number> => {
+  const { width, height } = page.getViewport({ scale: 1 });
+  let scale = RENDER_SCALE;
+  try {
+    const ops = await page.getOperatorList({ intent });
+    ops.fnArray.forEach((fn: number, i: number) => {
+      const [, w, h] = ops.argsArray[i] || [];
+      if (fn === PAINT_IMAGE && w > 0 && h > 0) scale = Math.max(scale, Math.sqrt((w * h) / (width * height)));
+    });
+  } catch {
+    /* не вдалося дізнатися — лишається звичайний масштаб */
+  }
+  return Math.min(scale, MAX_PAGE_SIDE / Math.max(width, height));
+};
+
+export type PageSource = (page: number, fresh?: boolean) => Promise<HTMLCanvasElement>;
+
+// Сторінки PDF для нарізання справ. Пам'ятаємо лише кілька останніх: справи йдуть за
+// сторінками, а одна сторінка в повній роздільності — це понад 10 МБ пам'яті.
+export const pageSource = (doc: any): PageSource => {
+  const cache = new Map<number, HTMLCanvasElement>();
+  return async (pageNum, fresh = false) => {
+    const hit = cache.get(pageNum);
+    if (hit && !fresh) return hit;
+    const page = await doc.getPage(pageNum);
+    const viewport = page.getViewport({ scale: await scanScale(page, 'print') });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    // 'print' не чекає на кадри екрана, тож працює й у фоновій вкладці.
+    await page.render({ canvasContext: canvas.getContext('2d')!, viewport, canvas, intent: 'print' }).promise;
+    cache.delete(pageNum);
+    cache.set(pageNum, canvas);
+    if (cache.size > 3) cache.delete(cache.keys().next().value!);
+    return canvas;
+  };
+};
+
+// Вирізає зону зі сторінки.
+const cropBox = (page: HTMLCanvasElement, box: CropBox): HTMLCanvasElement => {
+  const canvas = document.createElement('canvas');
+  // Math.max(1, ...) — дуже тонкий/куций box інакше округлюється до 0px і
+  // Telegram відкидає таке фото з PHOTO_INVALID_DIMENSIONS.
+  canvas.width = Math.max(1, Math.round(box.w * page.width));
+  canvas.height = Math.max(1, Math.round(box.h * page.height));
+  const ctx = canvas.getContext('2d')!;
+  // Те, що виходить за край сторінки, у JPEG інакше стало б чорним.
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (box.rotation) {
+    // Розкручуємо джерело так, щоб повернутий прямокутник став вісь-вирівняним
+    // у вихідному канвасі. Точне обернення трансформації, яку ми
+    // використовуємо при рендері в редакторі.
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((-box.rotation * Math.PI) / 180);
+    ctx.translate(-(box.x + box.w / 2) * page.width, -(box.y + box.h / 2) * page.height);
+    ctx.drawImage(page, 0, 0);
+  } else {
+    // Цілі координати: зсув на частку пікселя розмив би весь фрагмент.
+    ctx.drawImage(page, -Math.round(box.x * page.width), -Math.round(box.y * page.height));
+  }
+  return canvas;
 };
 
 // Ліміти Telegram sendPhoto (недокументовані офіційно, але стабільно відтворювані):
-// сторони не більше ніж 20:1, сума width+height не більше 10000 — інакше
-// "Bad Request: PHOTO_INVALID_DIMENSIONS". Групи з багатьма дрібними/тонкими
+// сторони не більше ніж 20:1, сума width+height не більше 10000 (її тримає
+// MAX_PHOTO_SIDE) — інакше "Bad Request: PHOTO_INVALID_DIMENSIONS". Групи з багатьма дрібними/тонкими
 // фрагментами після вертикального склеювання це порушують.
 const MAX_PHOTO_RATIO = 20;
-const MAX_PHOTO_SUM = 10000;
 
 // Домальовує білі поля, щоб співвідношення сторін влізло в ліміт Telegram.
 const padToSafeRatio = (canvas: HTMLCanvasElement): HTMLCanvasElement => {
@@ -111,70 +141,57 @@ const padToSafeRatio = (canvas: HTMLCanvasElement): HTMLCanvasElement => {
   return padded;
 };
 
-// Якщо навіть після паддінгу сума сторін завелика — пропорційно зменшуємо.
-const clampToSumLimit = (canvas: HTMLCanvasElement): HTMLCanvasElement => {
-  const sum = canvas.width + canvas.height;
-  if (sum <= MAX_PHOTO_SUM) return canvas;
-  const scale = MAX_PHOTO_SUM / sum;
+const shrinkToLimit = (canvas: HTMLCanvasElement): HTMLCanvasElement => {
+  const scale = MAX_PHOTO_SIDE / Math.max(canvas.width, canvas.height);
+  if (scale >= 1) return canvas;
   const scaled = document.createElement('canvas');
   scaled.width = Math.max(1, Math.round(canvas.width * scale));
   scaled.height = Math.max(1, Math.round(canvas.height * scale));
-  scaled.getContext('2d')!.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+  const ctx = scaled.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
   return scaled;
 };
 
-// Склеює кілька JPEG-зображень вертикально в одне (нормалізує ширину) і
-// гарантує безпечні для sendPhoto пропорції/розміри.
-export const stackImagesVertically = async (dataUrls: string[]): Promise<string> => {
-  const imgs = await Promise.all(
-    dataUrls.map(
-      src =>
-        new Promise<HTMLImageElement>(res => {
-          const im = new Image();
-          im.onload = () => res(im);
-          im.src = src;
-        })
-    )
-  );
-  const targetWidth = Math.max(1, ...imgs.map(im => im.width));
-  const totalHeight = imgs.reduce(
-    (s, im) => s + Math.max(1, Math.round(im.height * (targetWidth / im.width))),
-    0
-  );
+// Склеює фрагменти вертикально в один (нормалізує ширину).
+const stackVertically = (parts: HTMLCanvasElement[]): HTMLCanvasElement => {
+  if (parts.length === 1) return parts[0];
+  const width = Math.max(1, ...parts.map(c => c.width));
+  const heights = parts.map(c => Math.max(1, Math.round(c.height * (width / c.width))));
   const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = totalHeight;
+  canvas.width = width;
+  canvas.height = heights.reduce((s, h) => s + h, 0);
   const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
   let y = 0;
-  for (const im of imgs) {
-    const h = Math.max(1, Math.round(im.height * (targetWidth / im.width)));
-    ctx.drawImage(im, 0, y, targetWidth, h);
-    y += h;
-  }
-  const safe = clampToSumLimit(padToSafeRatio(canvas));
-  return safe.toDataURL('image/jpeg', 0.88).split(',')[1];
+  parts.forEach((c, i) => {
+    ctx.drawImage(c, 0, y, width, heights[i]);
+    y += heights[i];
+  });
+  return canvas;
 };
 
 // Фрагменти всіх зон справи, склеєні в одну картинку (base64 без префікса).
 export const cropCase = async (
   items: { page: number; box: CropBox }[],
-  getPageImage: (p: number, fresh?: boolean) => Promise<string>
+  getPage: PageSource
 ): Promise<string> => {
-  const crops: string[] = [];
+  const crops: HTMLCanvasElement[] = [];
   for (const it of items) {
-    let crop = await cropBoxToDataUrl(await getPageImage(it.page), it.box);
+    let crop = cropBox(await getPage(it.page), it.box);
     // Порожній кроп — найімовірніше, зламаний рендер сторінки. Одна спроба
     // перерендерити її наново, інакше зупиняємось: справу з білою/чорною
     // картинкою в канал не шлемо.
-    if (crop.blank) crop = await cropBoxToDataUrl(await getPageImage(it.page, true), it.box);
-    if (crop.blank) {
+    if (isCanvasBlank(crop)) crop = cropBox(await getPage(it.page, true), it.box);
+    if (isCanvasBlank(crop)) {
       throw new Error(
         `Фрагмент на сторінці ${it.page} вийшов порожнім (однотонним). ` +
           `Відкрийте цю сторінку й перевірте, що скан видно; якщо ні — перезавантажте вкладку адмінки. ` +
           `Якщо зона справді порожня — видаліть її.`
       );
     }
-    crops.push(crop.dataUrl);
+    crops.push(crop);
   }
-  return stackImagesVertically(crops);
+  const photo = padToSafeRatio(shrinkToLimit(stackVertically(crops)));
+  return photo.toDataURL('image/jpeg', CASE_JPEG_QUALITY).split(',')[1];
 };

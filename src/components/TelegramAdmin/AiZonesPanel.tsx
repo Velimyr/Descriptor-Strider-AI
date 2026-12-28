@@ -35,7 +35,7 @@ export const AiZonesPanel: React.FC<{
   busy: boolean;
   canRead: boolean;            // є ключ Gemini
   reading: { done: number; total: number } | null;
-  onFields: (v: { score: boolean[] }) => void;
+  onFields: (v: { score?: boolean[]; ask?: boolean[] }) => void;
   onGoTo: (page: number) => void;
   onRead: (gids: string[]) => void;
   onConfirm: (gid: string) => void;
@@ -114,6 +114,8 @@ export const AiZonesPanel: React.FC<{
             texts={layer.texts}
             score={layer.score}
             onScore={score => onFields({ score })}
+            ask={layer.ask || []}
+            onAsk={ask => onFields({ ask })}
           />
           <div className="text-xs text-slate-500 mt-1">Діє для нового опису. Якщо в описі вже є справи, поля беремо з нього.</div>
         </div>

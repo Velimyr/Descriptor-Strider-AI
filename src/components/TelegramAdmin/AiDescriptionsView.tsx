@@ -15,6 +15,7 @@ import {
 import { LinkPart, linkTexts } from '../../lib/aiLinking';
 import { savedLayout } from '../../lib/opysColumns';
 import { AiTextFile, defaultScore, matchColumns, missingFields, NEED_COLUMNS, onePerCase, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
+import { canBeEmpty } from '../../lib/emptyField';
 import { AiFieldsTable } from './AiFieldsTable';
 
 const MODE_LABEL: Record<string, string> = {
@@ -351,6 +352,15 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
       setMsg('✅ Збережено. Нова кількість діє для справ, які ще не завершено.');
     });
 
+  const setEmpty = (i: number, on: boolean) =>
+    run(async () => {
+      if (!d) return;
+      const questions = d.questions.map((q, k) => (k === i ? { ...q, empty: on } : q));
+      await tgApi.saveAiEmptyFields(id, questions.flatMap((q, k) => (q.empty ? [k] : [])));
+      setD(prev => (prev ? { ...prev, questions } : prev));
+      setMsg(`✅ ${on ? 'Не питаємо' : 'Знову питаємо'} про порожнє поле «${d.questions[i].label}».`);
+    });
+
   // Одна справа: textId = null — «тексту немає». Оновлюємо екран без перечитування.
   const link = (c: AiCaseRow, textId: number | null) =>
     run(async () => {
@@ -444,6 +454,18 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
           </button>
           <span className="text-xs text-slate-500">Нове число діє з наступної відповіді на справу.</span>
         </div>
+        {d.questions.some(canBeEmpty) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+            <span>Порожні в усьому описі, не питати людей:</span>
+            {d.questions.map((q, i) => canBeEmpty(q) && (
+              <label key={i} className="flex items-center gap-1">
+                <input type="checkbox" checked={!!q.empty} disabled={busy} onChange={e => setEmpty(i, e.target.checked)} />
+                {q.label}
+              </label>
+            ))}
+            <span className="text-xs text-slate-500">Діє й на вже залиті справи. Якщо в справі це поле заповнене, текст лишається.</span>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <label
             className={`px-3 py-1.5 bg-indigo-600 text-white rounded text-sm flex items-center gap-1 cursor-pointer ${
@@ -732,6 +754,7 @@ const TextFilePanel: React.FC<{
   const { data } = file;
   const fixedFields = existing.length > 0 && desc.questions.length > 0;
   const [score, setScore] = useState<boolean[]>(() => defaultScore(data.columns));
+  const [ask, setAsk] = useState<boolean[]>([]);
 
   const matched = matchColumns(data.columns, desc.questions);
   const missing = missingFields(data.columns, desc.questions);
@@ -744,7 +767,7 @@ const TextFilePanel: React.FC<{
   const send = () => {
     if (repeated > 0 && !window.confirm(`Тексти з цих самих сторінок уже є: ${repeated}. Якщо продовжити, вони подвояться. Завантажити?`)) return;
     if (fixedFields) return onSend(matched, null);
-    const { columns, ...settings } = planFields(data.columns, score);
+    const { columns, ...settings } = planFields(data.columns, score, ask);
     onSend(columns, settings);
   };
 
@@ -768,7 +791,7 @@ const TextFilePanel: React.FC<{
           <div className="text-slate-600">Поля ті самі, що й у вже завантажених текстах.</div>
         )
       ) : (
-        <AiFieldsTable columns={data.columns} texts={data.texts} score={score} onScore={setScore} />
+        <AiFieldsTable columns={data.columns} texts={data.texts} score={score} onScore={setScore} ask={ask} onAsk={setAsk} />
       )}
       <div className="flex gap-2">
         <button
