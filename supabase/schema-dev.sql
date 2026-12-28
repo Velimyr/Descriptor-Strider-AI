@@ -1952,6 +1952,13 @@ returns jsonb language sql stable security definer as $$
                 'my_place', (select d.rank from botdev_villain_damage d where d.villain_id = z.id and d.tg_id = p_tg_id))
               order by z.defeated_at desc)
          from (select * from botdev_villains where status = 'defeated' order by defeated_at desc limit 10) z), '[]'),
+    -- Які бонуси взагалі бувають і що вони дають — для пояснень учасникам.
+    'catalog', coalesce((
+       select jsonb_agg(jsonb_build_object(
+                'kind', b.kind, 'name', b.name, 'charges', b.charges, 'hours', b.hours,
+                'description', replace(b.description, '{power}', replace(coalesce(trim_scale(b.power)::text, ''), '.', ',')))
+              order by b.id)
+         from botdev_bonuses b where b.enabled), '[]'),
     -- Спершу ті, що діють, далі — готові до ввімкнення. Використані не показуємо.
     'bonuses', coalesce((
        select jsonb_agg(jsonb_build_object(

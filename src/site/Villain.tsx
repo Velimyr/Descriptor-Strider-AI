@@ -1,8 +1,9 @@
 // Архівний поганець: боротьба, моя шкода, бонуси й нагороди. Те саме, що в боті.
 import React, { useState } from 'react';
-import { SIGNS, hoursLabel, leftLabel, placeLabel } from '../lib/villains';
+import { BONUS_HOWTO, BONUS_KINDS, BonusKind, SIGNS, hoursLabel, leftLabel, placeLabel } from '../lib/villains';
 import { SiteBonus, VillainState, api } from './api';
 import { Wait, num, useLoad } from './Sections';
+import { Tip } from './Tip';
 
 type Notify = (t: string, tone?: 'ok' | 'warn') => void;
 
@@ -13,6 +14,11 @@ export function HpBar({ hp, max }: { hp: number; max: number }) {
     </div>
   );
 }
+
+type BonusInfo = NonNullable<VillainState['catalog']>[number];
+
+const howTo = (kind: string) => BONUS_KINDS[kind as BonusKind]?.how;
+const limits = (b: BonusInfo) => `Діє ${hoursLabel(b.hours)}${b.charges === null ? '' : ` · зарядів: ${b.charges}`}`;
 
 const Bonus: React.FC<{ b: SiteBonus; busy: boolean; activate: (b: SiteBonus, choice?: string) => void }> = ({ b, busy, activate }) => {
   const [open, setOpen] = useState(false);
@@ -33,6 +39,7 @@ const Bonus: React.FC<{ b: SiteBonus; busy: boolean; activate: (b: SiteBonus, ch
       <div>
         <h3>{b.kind === 'sign' && b.choice} {b.name}{b.active && <em>діє</em>}</h3>
         <p>{b.description}</p>
+        <p className="muted">{howTo(b.kind)}</p>
         <p className="muted">{info.join(' · ')}</p>
       </div>
       {!b.active && <button className="btn" disabled={busy} aria-expanded={b.kind === 'partner' || b.kind === 'sign' ? open : undefined} onClick={start}>Увімкнути</button>}
@@ -98,10 +105,10 @@ export function VillainScreen({ notify, onChanged }: { notify: Notify; onChanged
       {v && (
         <>
           <dl className="figures">
-            <div><dt>Ваша шкода</dt><dd>{num(data.my?.damage || 0)}</dd></div>
-            <div><dt>Ваше місце</dt><dd>{data.my ? data.my.place : '—'}</dd></div>
-            <div><dt>Чекає на удар</dt><dd>{num(data.my_charging)}</dd></div>
-            <div><dt>Усього учасників</dt><dd>{num(data.fighters)}</dd></div>
+            <div><dt>Ваша шкода <Tip about="Ваша шкода">Скільки здоров’я ви вже зняли з цього архівного поганця. Число зростає, коли повністю перевірено опис, у якому ви працювали.</Tip></dt><dd>{num(data.my?.damage || 0)}</dd></div>
+            <div><dt>Ваше місце <Tip about="Ваше місце">Ваше місце за шкодою серед учасників бою. Від нього залежить нагорода за перемогу. Риска означає, що ви ще не завдали шкоди.</Tip></dt><dd>{data.my ? data.my.place : '—'}</dd></div>
+            <div><dt>Чекає на удар <Tip about="Чекає на удар">Ваша шкода за справи, які вже остаточно перевірено. Архівний поганець отримає її, коли перевірять решту справ опису.</Tip></dt><dd>{num(data.my_charging)}</dd></div>
+            <div><dt>Усього учасників <Tip about="Усього учасників">Скільки людей уже завдали шкоди цьому архівному поганцю.</Tip></dt><dd>{num(data.fighters)}</dd></div>
           </dl>
           <p className="muted under">
             Підтверджені бали за опис стають шкодою, щойно весь опис перевірено. Доти вони чекають на удар.
@@ -120,13 +127,43 @@ export function VillainScreen({ notify, onChanged }: { notify: Notify; onChanged
             </ul>
           </>
         )}
+      <details className="more">
+        <summary>Як користуватися бонусами</summary>
+        <ol>{BONUS_HOWTO.map(t => <li key={t}>{t}</li>)}</ol>
+      </details>
+      {!!data.catalog?.length && (
+        <details className="more">
+          <summary>Які бувають бонуси</summary>
+          <ul className="bonuses">
+            {data.catalog.map((b, i) => (
+              <li key={i}>
+                <div>
+                  <h3>{b.name}</h3>
+                  <p>{b.description}</p>
+                  <p className="muted">{howTo(b.kind)}</p>
+                  <p className="muted">{limits(b)}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       {data.rewards.length > 0 && (
         <>
           <h2>Нагороди за перемогу</h2>
           <dl className="rewards">
             {data.rewards.map((r, i) => (
-              <div key={i}><dt>{placeLabel(r.from, r.to)}</dt><dd>{r.bonuses.join(', ')}</dd></div>
+              <div key={i}><dt>{placeLabel(r.from, r.to)}</dt><dd>
+                {r.bonuses.map((name, j) => {
+                  const b = data.catalog?.find(c => c.name === name);
+                  return (
+                    <span key={j} className="prize">
+                      {name}{b && <> <Tip about={name}>{b.description} {limits(b)}.</Tip></>}{j < r.bonuses.length - 1 && ', '}
+                    </span>
+                  );
+                })}
+              </dd></div>
             ))}
           </dl>
         </>

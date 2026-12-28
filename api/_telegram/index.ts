@@ -1265,13 +1265,6 @@ router.post('/admin/ai-settings', aiRoute(async req => {
   return saveAiSettings(idOf(id), { neededChecks: neededOf(neededChecks), questions: qs, scoredFields: scored });
 }));
 
-router.post('/admin/ai-empty-fields', aiRoute(async req => {
-  const { saveAiEmptyFields } = await import('../_core/aiDescriptions.js');
-  const fields = req.body?.fields;
-  if (!Array.isArray(fields) || !fields.every((n: any) => Number.isInteger(n) && n >= 0)) throw badRequest('fields: int[]');
-  return saveAiEmptyFields(idOf(req.body?.id), fields);
-}));
-
 // ----------- Архівні поганці й бонуси -----------
 const textOf = (v: any, max: number) => String(v ?? '').trim().slice(0, max);
 // null, якщо поле порожнє; інакше ціле число від 1.

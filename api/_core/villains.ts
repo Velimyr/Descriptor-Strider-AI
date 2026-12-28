@@ -18,6 +18,8 @@ export interface UserBonus {
   progress: number; choice: string | null;
 }
 
+export type BonusInfo = Pick<UserBonus, 'kind' | 'name' | 'description' | 'charges' | 'hours'>;
+
 export interface VillainState {
   villain: { name: string; description: string; photo: string; hp: number; max_hp: number } | null;
   fighters: number;
@@ -28,6 +30,7 @@ export interface VillainState {
   rewards: Array<{ from: number; to: number | null; bonuses: string[] }>;
   defeated: Array<{ name: string; photo: string; at: string; winner: string | null; my_place: number | null }>;
   bonuses: UserBonus[];
+  catalog?: BonusInfo[];   // немає, доки не виконано міграцію
 }
 
 // Удар поганцю, що стався під час закриття опису (поле strike у відповіді ai_submit).

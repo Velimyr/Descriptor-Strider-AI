@@ -61,10 +61,6 @@ export const saveAiSettings = (
     p_scored: s.scoredFields ?? null,
   });
 
-// Поля, порожні в усьому описі. Можна міняти й тоді, коли справи вже перевіряють.
-export const saveAiEmptyFields = (id: number, fields: number[]) =>
-  rpc('ai_empty_fields', { p_id: id, p_fields: fields });
-
 export const clearAiTexts = (id: number) => rpc('ai_texts_clear', { p_id: id });
 
 export const saveAiLinks = (

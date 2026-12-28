@@ -36,6 +36,7 @@ export interface VillainState {
   rewards: Array<{ from: number; to: number | null; bonuses: string[] }>;
   defeated: Array<{ name: string; photo: string; at: string; winner: string | null; my_place: number | null }>;
   bonuses: SiteBonus[];
+  catalog?: Array<Pick<SiteBonus, 'kind' | 'name' | 'description' | 'charges' | 'hours'>>;
 }
 export interface Progress {
   fund: { number: string; total: number; done: number; remaining: number; eta_from: string | null; eta_to: string | null };

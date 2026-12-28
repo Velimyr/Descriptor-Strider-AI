@@ -395,9 +395,6 @@ export const tgApi = {
     id: number,
     s: { neededChecks?: number; questions?: Array<{ label: string; role: string; empty?: boolean }>; scoredFields?: number[] }
   ) => call('/admin/ai-settings', { method: 'POST', body: JSON.stringify({ id, ...s }) }),
-  // Номери полів, порожніх у всьому описі.
-  saveAiEmptyFields: (id: number, fields: number[]) =>
-    call('/admin/ai-empty-fields', { method: 'POST', body: JSON.stringify({ id, fields }) }),
 
   descriptionRegistry: () =>
     call('/admin/description-registry') as Promise<{ descriptions: DescriptionRegistryRow[] }>,

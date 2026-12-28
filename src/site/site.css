@@ -238,6 +238,21 @@ body { margin: 0; background: var(--bg); }
 .site .enemy .bar { height: 18px; border-radius: 9px; background: #ffffff2e; }
 .site .enemy .about { margin: 18px 0 0; white-space: pre-line; }
 .site .under { margin-top: 14px; }
+/* Підказка «?». Вікно тримається клітинки, а не кнопки: так воно не вилазить за край екрана. */
+.site .figures div, .site .rewards dd { position: relative; }
+.site .tip button { position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--edge); border-radius: 50%; background: none; color: var(--muted); font: 600 12px/1 Onest, system-ui, sans-serif; cursor: pointer; vertical-align: 1px; }
+.site .tip button::after { content: ''; position: absolute; inset: -11px; }
+.site .tip.open button { border-color: var(--main); background: var(--main); color: var(--on-main); }
+.site .tip [role=tooltip] { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 3; width: 280px; max-width: calc(100vw - 32px); padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); box-shadow: 0 8px 24px #0b092933; color: var(--ink); font: 400 15px/1.45 Onest, system-ui, sans-serif; }
+.site .figures div:nth-child(n+3) [role=tooltip] { right: 0; left: auto; }
+.site .tip.open [role=tooltip] { display: block; }
+@media (hover: hover) { .site .tip button:hover + [role=tooltip] { display: block; } }
+.site .more { border-bottom: 1px solid var(--line); }
+.site .more summary { padding: 14px 0; color: var(--main); font-weight: 600; cursor: pointer; }
+.site .more ol { margin: 0 0 16px; padding-left: 22px; list-style: decimal; }
+.site .more ol li { margin-bottom: 8px; }
+.site .more .bonuses li { display: block; }
+.site .more .bonuses li:last-child { border-bottom: 0; }
 .site .bonuses li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 18px 0; border-bottom: 1px solid var(--line); }
 .site .bonuses h3, .site .fallen h3 { margin: 0 0 4px; font-size: 21px; line-height: 1.2; }
 .site .bonuses h3 em { margin-left: 8px; padding: 2px 9px; border-radius: 99px; background: var(--good); color: var(--bg); font: 600 13px/1.4 Onest, system-ui, sans-serif; vertical-align: 2px; }
@@ -329,6 +344,8 @@ body { margin: 0; background: var(--bg); }
   .site .actions .btn { padding: 8px 10px; }
   .site .actions .btn.main { grid-column: 1 / -1; min-height: 56px; }
   .site .figures { grid-template-columns: 1fr 1fr; }
+  .site .figures div:nth-child(odd) [role=tooltip] { right: auto; left: 0; }
+  .site .figures div:nth-child(even) [role=tooltip] { right: 0; left: auto; }
   .site .recent li { grid-template-columns: 62px minmax(0, 1fr); }
   .site ol.rating { column-gap: 8px; }
   .site ol.rating li { grid-template-columns: 36px minmax(0, 1fr) auto; padding-inline: 8px; }

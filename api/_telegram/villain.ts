@@ -1,6 +1,6 @@
 // Архівний поганець у боті: екран боротьби, бонуси, сповіщення про удар і перемогу.
 import { telegramBotConfig } from '../../src/telegram-bot/config.js';
-import { SIGNS, hoursLabel, leftLabel, placeLabel, ukNum } from '../../src/lib/villains.js';
+import { BONUS_HOWTO, SIGNS, hoursLabel, leftLabel, placeLabel, ukNum } from '../../src/lib/villains.js';
 import {
   Activation, BONUS_ERRORS, Strike, UserBonus, VillainState, activateBonus, claimVictoryNotices, getPartners,
   getVillainState, isSign,
@@ -118,8 +118,22 @@ function bonusBlock(b: UserBonus): string {
 }
 
 export async function sendBonuses(chatId: ChatId, tgId: string): Promise<void> {
-  const { bonuses } = await getVillainState(tgId);
-  if (!bonuses.length) return void (await sendMessage(chatId, T.bonusesEmpty));
+  const { bonuses, catalog = [] } = await getVillainState(tgId);
+  const how = `${T.bonusesHowTitle}\n${BONUS_HOWTO.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+  if (!bonuses.length) {
+    await sendMessage(chatId, `${T.bonusesEmpty}\n\n${how}`);
+    if (catalog.length) {
+      // Стільки, скільки влізе в одне повідомлення Telegram.
+      let text = T.bonusesCatalogTitle;
+      for (const b of catalog) {
+        const next = `${text}\n\n<b>${escapeHtml(b.name)}</b>\n${escapeHtml(b.description)}`;
+        if (next.length > 4000) break;
+        text = next;
+      }
+      await sendMessage(chatId, text);
+    }
+    return;
+  }
   // Повідомлення Telegram — до 4096 символів; 15 бонусів точно влазять.
   const shown = bonuses.slice(0, 15);
   const more = bonuses.length - shown.length;
@@ -133,6 +147,7 @@ export async function sendBonuses(chatId: ChatId, tgId: string): Promise<void> {
       },
     }
   );
+  await sendMessage(chatId, how);
 }
 
 // Вмикає бонус і, якщо це «Напарник», пише другій людині. Спільне для бота й сайту.
