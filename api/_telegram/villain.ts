@@ -1,6 +1,6 @@
 // Архівний поганець у боті: екран боротьби, бонуси, сповіщення про удар і перемогу.
 import { telegramBotConfig } from '../../src/telegram-bot/config.js';
-import { BONUS_HOWTO, SIGNS, hoursLabel, leftLabel, placeLabel, ukNum } from '../../src/lib/villains.js';
+import { BONUS_HOWTO, BONUS_KINDS, BonusKind, SIGNS, hoursLabel, leftLabel, placeLabel, ukNum } from '../../src/lib/villains.js';
 import {
   Activation, BONUS_ERRORS, Strike, UserBonus, VillainState, activateBonus, claimVictoryNotices, getPartners,
   getVillainState, isSign,
@@ -20,6 +20,14 @@ export function hpBar(hp: number, max: number): string {
 
 // ---------- екран поганця ----------
 
+const HELP_ROW = [{ text: T.bonusesHelpButton, callback_data: 'vl:help' }];
+
+// Назва бонусу в нагородах разом із тим, що він дає.
+function prize(s: VillainState, name: string, esc: (t: string) => string): string {
+  const info = s.catalog?.find(b => b.name === name)?.description;
+  return `<b>${esc(name)}</b>${info ? ` – ${esc(info.replace(/\.$/, ''))}` : ''}`;
+}
+
 function villainText(s: VillainState): string {
   const v = s.villain;
   if (!v) return s.defeated.length ? T.villainAllDefeated : T.villainNone;
@@ -35,7 +43,7 @@ function villainText(s: VillainState): string {
   }
   if (s.rewards.length) {
     parts.push(`<b>${T.villainRewards}</b>\n` +
-      s.rewards.map(r => `${placeLabel(r.from, r.to)}: ${r.bonuses.map(escapeHtml).join(', ')}`).join('\n'));
+      s.rewards.map(r => `${placeLabel(r.from, r.to)}: ${r.bonuses.map(n => prize(s, n, escapeHtml)).join('; ')}`).join('\n'));
   }
   parts.push(`<i>${T.villainHow}</i>`);
   return parts.join('\n\n');
@@ -62,7 +70,7 @@ function villainRichHtml(s: VillainState): string {
       : '') +
     (s.rewards.length
       ? `<details><summary>${T.villainRewards}</summary><ul>` +
-        s.rewards.map(r => `<li><b>${placeLabel(r.from, r.to)}</b>: ${r.bonuses.map(quoteEsc).join(', ')}</li>`).join('') +
+        s.rewards.map(r => `<li><b>${placeLabel(r.from, r.to)}</b>: ${r.bonuses.map(n => prize(s, n, quoteEsc)).join('; ')}</li>`).join('') +
         '</ul></details>'
       : '') +
     `<footer>${T.villainHow}</footer>`
@@ -76,6 +84,7 @@ export async function sendVillain(chatId: ChatId, tgId: string, plain = false): 
   const reply_markup = {
     inline_keyboard: [
       [{ text: ready ? `${T.bonusesButton} (${ready})` : T.bonusesButton, callback_data: 'vl:bonuses' }],
+      HELP_ROW,
       ...(s.defeated.length ? [[{ text: T.villainDefeatedButton, callback_data: 'vl:defeated' }]] : []),
     ],
   };
@@ -118,22 +127,8 @@ function bonusBlock(b: UserBonus): string {
 }
 
 export async function sendBonuses(chatId: ChatId, tgId: string): Promise<void> {
-  const { bonuses, catalog = [] } = await getVillainState(tgId);
-  const how = `${T.bonusesHowTitle}\n${BONUS_HOWTO.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
-  if (!bonuses.length) {
-    await sendMessage(chatId, `${T.bonusesEmpty}\n\n${how}`);
-    if (catalog.length) {
-      // Стільки, скільки влізе в одне повідомлення Telegram.
-      let text = T.bonusesCatalogTitle;
-      for (const b of catalog) {
-        const next = `${text}\n\n<b>${escapeHtml(b.name)}</b>\n${escapeHtml(b.description)}`;
-        if (next.length > 4000) break;
-        text = next;
-      }
-      await sendMessage(chatId, text);
-    }
-    return;
-  }
+  const { bonuses } = await getVillainState(tgId);
+  if (!bonuses.length) return void (await sendMessage(chatId, T.bonusesEmpty, { reply_markup: { inline_keyboard: [HELP_ROW] } }));
   // Повідомлення Telegram — до 4096 символів; 15 бонусів точно влазять.
   const shown = bonuses.slice(0, 15);
   const more = bonuses.length - shown.length;
@@ -142,12 +137,39 @@ export async function sendBonuses(chatId: ChatId, tgId: string): Promise<void> {
     [T.bonusesHeader, ...shown.map(bonusBlock), ...(more ? [fmt(T.bonusesMore, { n: more })] : [])].join('\n\n'),
     {
       reply_markup: {
-        inline_keyboard: shown.filter(b => !b.active)
-          .map(b => [{ text: fmt(T.bonusOn, { name: b.name }), callback_data: `vl:on:${b.id}` }]),
+        inline_keyboard: [
+          ...shown.filter(b => !b.active)
+            .map(b => [{ text: fmt(T.bonusOn, { name: b.name }), callback_data: `vl:on:${b.id}` }]),
+          HELP_ROW,
+        ],
       },
     }
   );
-  await sendMessage(chatId, how);
+}
+
+// Що дає кожен бонус і як ним скористатися — те саме, що на сайті.
+async function sendBonusHelp(chatId: ChatId, tgId: string): Promise<void> {
+  const { catalog = [] } = await getVillainState(tgId);
+  const blocks = [
+    `${T.bonusesHowTitle}\n${BONUS_HOWTO.map((t, i) => `${i + 1}. ${t}`).join('\n')}`,
+    ...catalog.map((b, i) => {
+      const how = BONUS_KINDS[b.kind as BonusKind]?.how;
+      const info = [fmt(T.bonusLasts, { time: hoursLabel(b.hours) })];
+      if (b.charges !== null) info.push(fmt(T.bonusCharges, { n: b.charges }));
+      return `${i ? '' : `${T.bonusesCatalogTitle}\n\n`}🎁 <b>${escapeHtml(b.name)}</b>\n${escapeHtml(b.description)}` +
+        `${how ? `\n${how}` : ''}\n<i>${info.join(' · ')}</i>`;
+    }),
+  ];
+  // Довгий список ділимо на повідомлення: у Telegram ліміт 4096 символів.
+  let text = '';
+  for (const b of blocks) {
+    if (text && text.length + b.length > 3900) {
+      await sendMessage(chatId, text);
+      text = '';
+    }
+    text += `${text && '\n\n'}${b}`;
+  }
+  await sendMessage(chatId, text);
 }
 
 // Вмикає бонус і, якщо це «Напарник», пише другій людині. Спільне для бота й сайту.
@@ -168,6 +190,7 @@ export async function handleVillainCallback(cb: any, tgId: string, plain = false
   await answerCallbackQuery(cb.id);
   if (action === 'show') return sendVillain(chatId, tgId, plain);
   if (action === 'bonuses') return sendBonuses(chatId, tgId);
+  if (action === 'help') return sendBonusHelp(chatId, tgId);
   if (action === 'defeated') return sendDefeated(chatId, tgId);
   if (action !== 'on' || !Number.isInteger(id)) return;
 

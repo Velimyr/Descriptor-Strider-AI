@@ -694,6 +694,7 @@ export const telegramBotConfig: TelegramBotConfig = {
     villainMyPlace: 'ваше місце: {place}',
     bonusesButton: '🎁 Мої бонуси',
     bonusesHeader: '<b>🎁 Мої бонуси</b>',
+    bonusesHelpButton: '❓ Що дають бонуси',
     bonusesHowTitle: '<b>Як користуватися бонусами</b>',
     bonusesCatalogTitle: '<b>Які бувають бонуси</b>',
     bonusesEmpty: 'Бонусів поки немає. Їх отримують за перемогу над архівним поганцем.',
