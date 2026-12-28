@@ -3,11 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjs from 'pdfjs-dist';
 import { AdminUnauthorizedError, NetworkError, tgApi } from '../../services/telegramApi';
-import { AiTextFile, isCommentLabel, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { AiTextFile, defaultScore, matchColumns, missingFields, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
 import { caseText, fundOpys, type AiLayer } from '../../lib/aiZones';
 import { baseState, bulkCases, keyFromName, layerOf, remaining, type BulkCase, type InBase } from '../../lib/bulkUpload';
 import { cropCase, renderPageToDataUrl } from '../../lib/caseImage';
 import { savedLayout } from '../../lib/opysColumns';
+import type { TableColumn } from '../../types';
 import { AiFieldsTable } from './AiFieldsTable';
 import { ColumnsEditor } from './ColumnsEditor';
 
@@ -39,11 +40,11 @@ const STATUS: Record<Status, [string, string]> = {
 };
 
 // Прочитати файл опису з колонками, які для нього вказано.
-function readItem(text: string): Pick<Item, 'data' | 'cases' | 'doubt' | 'note' | 'hasRows'> {
+function readItem(text: string, questions: TableColumn[]): Pick<Item, 'data' | 'cases' | 'doubt' | 'note' | 'hasRows'> {
   const out = { data: null as AiTextFile | null, cases: 0, doubt: 0, note: '', hasRows: false };
   try {
-    const data = parseAiTextFile(text, savedLayout);
-    const cases = bulkCases(layerOf('', data, [], []));
+    const data = toAdminFields(parseAiTextFile(text, savedLayout), questions);
+    const cases = bulkCases(layerOf('', data, []));
     out.hasRows = !!data.layout;
     out.cases = cases.length;
     out.doubt = cases.filter(c => c.items.some(x => x.box.aiDoubt)).length;
@@ -69,7 +70,6 @@ export const BulkUploadPanel: React.FC = () => {
   const [base, setBase] = useState<InBase[]>([]);
   const [archive, setArchive] = useState('');
   const [needed, setNeeded] = useState(2);
-  const [show, setShow] = useState<boolean[]>([]);
   const [score, setScore] = useState<boolean[]>([]);
   const [reading, setReading] = useState('');
   const [running, setRunning] = useState(false);
@@ -77,6 +77,7 @@ export const BulkUploadPanel: React.FC = () => {
   const [editing, setEditing] = useState<Item | null>(null);
   const stopRef = useRef(false);
   const lockRef = useRef(false);
+  const questionsRef = useRef<TableColumn[]>([]);
   const touchedRef = useRef(false);   // адмін сам змінив поля — більше не підставляємо
 
   useEffect(() => {
@@ -129,25 +130,19 @@ export const BulkUploadPanel: React.FC = () => {
     return { status: 'ready', note: s.resume ? `у базі вже є ${s.resume}, заллємо решту` : '' };
   };
 
-  // Галочки за замовчуванням: поля, які десь заповнено.
   const defaults = (all: Item[]) => {
     const cols = all.find(i => i.data)?.data?.columns;
     if (!cols || touchedRef.current) return;
-    setShow(cols.map((_, c) => all.some(i => (i.data?.columns[c].filled || 0) > 0)));
-    setScore(cols.map(c => !isCommentLabel(c.label)));
+    setScore(defaultScore(cols));
   };
 
   const columnsSaved = async (item: Item) => {
     setEditing(null);
-    const fresh = { ...item, ...readItem(await item.json.text()), status: 'ready' as Status };
+    const fresh = { ...item, ...readItem(await item.json.text(), questionsRef.current), status: 'ready' as Status };
     const all = items.map(i => (i.code === item.code ? fresh : i));
     setItems(all);
     defaults(all);
   };
-
-  // Поля, яких у таблиці цього опису немає, учасникам не показуємо.
-  const showFor = (i: Item) =>
-    show.map((v, c) => v && ((i.data?.has?.[c] ?? true) || !items.some(x => (x.data?.columns[c].filled || 0) > 0)));
 
   const addFiles = async (list: FileList | null) => {
     const files = [...(list || [])].filter(f => !f.name.startsWith('.'));
@@ -155,6 +150,8 @@ export const BulkUploadPanel: React.FC = () => {
     lockRef.current = true;
     setMsg('');
     try {
+      // Усі описи черги — з одним переліком полів.
+      if (items.length === 0) questionsRef.current = await tgApi.caseFields();
       const nextPdfs = new Map(pdfs);
       let strange = 0;
       for (const f of files.filter(x => /\.pdf$/i.test(x.name))) {
@@ -179,7 +176,7 @@ export const BulkUploadPanel: React.FC = () => {
         if (seen.has(code)) { twice.push(code); continue; }
         seen.add(code);
         if (['running', 'done'].includes(next.get(code)?.status || '')) continue;
-        const item: Item = { code, archive: key.archive, json: f, pdf: null, picked: true, status: 'ready', done: 0, ...readItem(text) };
+        const item: Item = { code, archive: key.archive, json: f, pdf: null, picked: true, status: 'ready', done: 0, ...readItem(text, questionsRef.current) };
         next.set(code, item);
       }
       const all: Item[] = [...next.values()]
@@ -209,7 +206,7 @@ export const BulkUploadPanel: React.FC = () => {
   const unfinished = base.filter(b => b.mode === 'ai_check' && !b.purgedAt && b.totalCases < (b.expectedCases || 0));
   const lonePdfs = [...pdfs.keys()].filter(k => !items.some(i => i.code === k));
 
-  // Поля однакові для всіх описів: у файлів цього формату ті самі колонки.
+  // Поля однакові для всіх описів: їх задає вкладка «Питання».
   const fields = useMemo(() => {
     const data = items.map(i => i.data).filter((d): d is AiTextFile => !!d);
     if (data.length === 0) return null;
@@ -221,8 +218,7 @@ export const BulkUploadPanel: React.FC = () => {
 
   const uploadOne = async (item: Item, onCase: () => void): Promise<'done' | 'stopped'> => {
     const key = keyOf(item);
-    const shown = showFor(item);
-    const layer: AiLayer = layerOf(item.json.name, item.data!, shown, score);
+    const layer: AiLayer = layerOf(item.json.name, item.data!, score);
     const cases = bulkCases(layer);
     const st = await tgApi.descriptionUploadStatus(key.archive, key.fund, key.opys);
     if (st.purged) throw new Refused('опис уже розпізнано й видалено з бази');
@@ -249,7 +245,7 @@ export const BulkUploadPanel: React.FC = () => {
       if (st.expectedCases !== cases.length || st.total === 0) await tgApi.expectCases(r.id, cases.length);
       let columns: number[];
       if (r.questions.length === 0 || st.total === 0) {
-        const { columns: c, ...settings } = planFields(layer.columns, shown, score);
+        const { columns: c, ...settings } = planFields(layer.columns, score);
         await tgApi.saveAiSettings(r.id, settings);
         columns = c;
       } else {
@@ -304,7 +300,7 @@ export const BulkUploadPanel: React.FC = () => {
   const run = async () => {
     if (lockRef.current || queue.length === 0) return;
     if (!Number.isInteger(needed) || needed < 1 || needed > 10) return setMsg('❌ Кількість перевірок має бути від 1 до 10.');
-    if (!show.some((v, i) => v && score[i])) return setMsg('❌ Не вибрано жодного поля, за яке дають бали.');
+    if (!score.some(Boolean)) return setMsg('❌ Не вибрано жодного поля, за яке дають бали.');
     if (!window.confirm(`Залити описів: ${queue.length}, справ: ${queueCases}?\n\nУчасники побачать кожен опис лише після того, як ви його ввімкнете.`)) return;
     lockRef.current = true;
     stopRef.current = false;
@@ -415,10 +411,10 @@ export const BulkUploadPanel: React.FC = () => {
               <input type="number" min={1} max={10} value={needed} disabled={running} onChange={e => setNeeded(Number(e.target.value))} className="border rounded px-2 py-1 w-24" />
             </label>
           </div>
-          {fields && show.length > 0 && !running && (
+          {fields && score.length > 0 && !running && (
             <details>
               <summary className="cursor-pointer">Поля й бали, однакові для всіх описів</summary>
-              <AiFieldsTable columns={fields.columns} texts={fields.texts} show={show} score={score} onShow={v => { touchedRef.current = true; setShow(v); }} onScore={v => { touchedRef.current = true; setScore(v); }} />
+              <AiFieldsTable columns={fields.columns} texts={fields.texts} score={score} onScore={v => { touchedRef.current = true; setScore(v); }} />
             </details>
           )}
 

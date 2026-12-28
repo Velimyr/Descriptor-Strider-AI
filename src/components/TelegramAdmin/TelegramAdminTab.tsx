@@ -21,7 +21,7 @@ import {
 import { checkUpload, formatPages } from '../../lib/uploadGuard';
 import { readingOrder } from '../../lib/aiLinking';
 import { savedLayout } from '../../lib/opysColumns';
-import { isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { defaultScore, isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
 import { AiLayer, attachFree, caseText, confirmText, giveText, textsForPdf, usedTextIds, zonesFromTexts, type ZoneText } from '../../lib/aiZones';
 import { mergeAnswers } from '../../lib/mergeAnswers';
 import { cropBoxToDataUrl, cropCase, isCanvasBlank, RENDER_SCALE, renderPageToDataUrl, stackImagesVertically } from '../../lib/caseImage';
@@ -2285,7 +2285,11 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       });
     });
     setPageBoxes(restored);
-    setAi(data.ai || null);
+    // Сесія могла бути збережена, коли поля бралися з файлу.
+    if (data.ai) {
+      const layer: AiLayer = toAdminFields(data.ai as AiLayer, await tgApi.caseFields());
+      setAi({ ...layer, score: defaultScore(layer.columns) });
+    } else setAi(null);
     setAiPending(null);
     const restoredLines: Record<number, LineSet> = {};
     Object.entries(data.pageLines || {}).forEach(([k, v]) => {
@@ -2597,7 +2601,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     setMsg('');
     setAiPending(null);
     try {
-      const data = parseAiTextFile(await file.text(), savedLayout);
+      const data = toAdminFields(parseAiTextFile(await file.text(), savedLayout), await tgApi.caseFields());
       if (data.needColumns) throw new Error(NEED_COLUMNS);
       const { texts, sameName, sources } = textsForPdf(data, pdfName);
       if (texts.length === 0) {
@@ -2619,8 +2623,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       const layer: AiLayer = {
         fileName: file.name,
         columns: data.columns,
-        show: data.columns.map(c => c.filled > 0),
-        score: data.columns.map(c => !isCommentLabel(c.label)),
+        score: defaultScore(data.columns),
         texts: texts.map((t, i) => ({
           id: i + 1, page: t.page, box: t.box, answers: t.answers, group: t.group, skip: t.skip, warn: t.warn, tight: t.tight,
         })),
@@ -2673,7 +2676,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
       for (const gid of gids) {
         const items = groups.get(gid);
         if (!items) continue;
-        const rows: any[] = await service.processPage(await cropCase(items, getPageImage), columns);
+        const rows: any[] = await service.processPage(await cropCase(items, getPageImage), columns.filter(c => !isCommentLabel(c.label)));
         const answers = mergeAnswers(
           ai.columns.map(c => c.role),
           rows.map(r => columns.map(c => String(r?.data?.[c.id] ?? '')))
@@ -2761,7 +2764,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
     }
     const layer = batchMode === 'ai_check' ? ai : null;
     if (layer) {
-      if (!layer.columns.some((_, i) => layer.show[i] && layer.score[i])) {
+      if (!layer.score.some(Boolean)) {
         setMsg('❌ У «Поля й бали» не вибрано жодного поля, за яке дають бали.');
         return;
       }
@@ -2898,7 +2901,7 @@ export const CasesView: React.FC<{ geminiKey: string; mode?: CasesViewMode }> = 
           return;
         }
         if (r.questions.length === 0 || (isNewDescription && r.spare_texts === 0)) {
-          const { columns, ...settings } = planFields(layer.columns, layer.show, layer.score);
+          const { columns, ...settings } = planFields(layer.columns, layer.score);
           await tgApi.saveAiSettings(r.id, settings);
           aiColumns = columns;
         } else {

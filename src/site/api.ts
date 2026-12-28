@@ -7,7 +7,7 @@ export interface SiteCase {
 }
 export type AnswerKind = 'ok' | 'edit' | 'no_case' | 'skip';
 export interface AnswerResult {
-  result: 'accepted' | 'duplicate' | 'closed' | 'stale' | 'empty' | 'gone';
+  result: 'accepted' | 'duplicate' | 'closed' | 'stale' | 'empty' | 'blank' | 'gone';
   kind: AnswerKind; case: SiteCase | null;
 }
 export interface Me {

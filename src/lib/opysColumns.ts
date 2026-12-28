@@ -30,9 +30,6 @@ export const sorted = (s: SideColumns): SideColumns => ({ ...s, cols: [...s.cols
 export const sideOf = (layout: ColumnLayout, side: string): SideColumns | null =>
   layout[side] || layout['права'] || layout['ліва'] || Object.values(layout)[0] || null;
 
-export const layoutFields = (layout: ColumnLayout): Set<ColumnField> =>
-  new Set(Object.values(layout).flatMap(s => s.cols.map(c => c.field)));
-
 // ---------- Пам'ять браузера ----------
 
 const KEY = 'opysColumns:';

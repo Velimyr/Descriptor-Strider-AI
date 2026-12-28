@@ -89,11 +89,18 @@ body { margin: 0; background: var(--bg); }
 .site .field { display: block; margin: 0 0 16px; }
 .site .label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; font-size: 14px; color: var(--muted); }
 .site .label em { font-style: normal; }
+.site .label { align-items: center; }
+.site .label > label:first-child { min-width: 0; overflow-wrap: anywhere; }
+.site .tick { display: flex; flex: none; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 .site .field input, .site .field textarea, .site select {
   display: block; width: 100%; min-height: 48px; padding: 11px 14px; border: 1px solid var(--edge); border-radius: 12px;
   background: var(--field); font-size: 17px; line-height: 1.45;
 }
 .site .field textarea { resize: none; overflow: hidden; }
+.site .field textarea::placeholder { color: var(--ink); opacity: 1; }
+.site .field .tick input { width: 20px; min-height: 20px; height: 20px; margin: 0; padding: 0; accent-color: var(--main); }
+.site .field.missing textarea { border: 2px solid var(--bad); }
+.site .need { display: block; margin-top: 6px; font-size: 14px; color: var(--bad); }
 .site .field input:focus, .site .field textarea:focus { outline: 3px solid var(--focus); outline-offset: 0; border-color: transparent; }
 .site .field.changed textarea { background: var(--mark); border-color: transparent; }
 .site .before { display: block; margin-top: 6px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }

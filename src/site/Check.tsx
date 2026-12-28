@@ -1,8 +1,9 @@
 // Екран перевірки: картинка з опису, текст ШІ в полях і ті самі відповіді, що в боті.
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Ban, Check as CheckIcon, ExternalLink, Minus, Pencil, Plus, RotateCcw, SkipForward } from 'lucide-react';
 import { AnswerKind, AnswerResult, ApiError, SiteCase, api, storage } from './api';
 import { wordDiff } from '../lib/wordDiff';
+import { EMPTY_MARK, blankMessage, canBeEmpty, isBlank, isMarkedEmpty, unmark } from '../lib/emptyField';
 import { Scene } from './Scene';
 import { openExternal } from './telegram';
 
@@ -14,12 +15,13 @@ const DONE: Record<AnswerKind, string> = {
   skip: 'Пропущено',
 };
 const SAME_TEXT =
-  'Збережено. Відрізняються лише регістр, пробіли, розділові знаки або коментар, тож зараховано як «Усе вірно»';
+  'Збережено. Літери й цифри в тексті не змінилися, тож зараховано як «Усе вірно»';
 const REFUSED: Record<string, string> = {
   duplicate: 'Ви вже відповіли на цю справу',
   closed: 'Цю справу вже перевірили інші. Відповідь не зарахована',
   stale: 'Хтось щойно змінив цей текст. Ваша відповідь на стару версію не зарахована',
   empty: 'Тексту немає. Внесіть його або натисніть «Це не справа»',
+  blank: 'Не всі поля заповнено. Впишіть текст або позначте «Поле порожнє»',
   gone: 'Цю справу прибрали з перевірки',
 };
 
@@ -37,7 +39,11 @@ function startValues(c: SiteCase): string[] {
   return c.fields.map(f => f.value);
 }
 
-function Field({ field, before, value, onChange, inputRef, disabled }: any) {
+function Field({ field, before, value, onChange, inputRef, disabled, missing }: any) {
+  const id = useId();
+  const empty = isMarkedEmpty(value);
+  const text = unmark(value);
+  const was = unmark(before);
   const own = useRef<any>(null);
   const changed = clean(value) !== clean(before);
   // Поле росте разом із текстом: довгу назву видно всю, без внутрішнього гортання.
@@ -50,25 +56,35 @@ function Field({ field, before, value, onChange, inputRef, disabled }: any) {
     return () => window.removeEventListener('resize', fit);
   }, [value]);
   return (
-    <label className={`field${changed ? ' changed' : ''}`}>
-      <span className="label">
-        {field.label}
+    <div className={`field${changed ? ' changed' : ''}${missing ? ' missing' : ''}`}>
+      <div className="label">
+        <label htmlFor={id}>{field.label}</label>
         {field.comment && <em>на бали не впливає</em>}
-      </span>
+        {canBeEmpty(field) && (
+          <label className="tick">
+            <input type="checkbox" checked={empty} disabled={disabled}
+              onChange={e => onChange(e.target.checked ? EMPTY_MARK : was)} />
+            Поле порожнє
+          </label>
+        )}
+      </div>
       <textarea
         ref={el => { own.current = el; if (inputRef) inputRef.current = el; }}
-        rows={1} value={value} maxLength={2000} disabled={disabled} spellCheck={false}
+        id={id} rows={1} value={text} placeholder={empty ? 'порожнє' : ''} aria-invalid={missing || undefined} maxLength={2000} disabled={disabled} spellCheck={false}
         autoCapitalize="off" autoCorrect="off"
         onChange={e => onChange(e.target.value.replace(/\n/g, ' '))}
       />
-      {changed && (
+      {missing && (
+        <span className="need">{canBeEmpty(field) ? 'Впишіть текст або позначте «Поле порожнє»' : 'Впишіть текст: це поле не може бути порожнім'}</span>
+      )}
+      {changed && was !== text && (
         <span className="before">
-          Було: {!before ? 'порожньо' : wordDiff(before, value).before.map((p, i) => (
+          Було: {!was ? 'порожньо' : wordDiff(was, text).before.map((p, i) => (
             <React.Fragment key={i}>{i > 0 && ' '}{p.changed ? <s>{p.text}</s> : p.text}</React.Fragment>
           ))}
         </span>
       )}
-    </label>
+    </div>
   );
 }
 
@@ -125,16 +141,26 @@ function CaseCard({ c, busy, error, onAnswer }: {
   const before = original(c);
   const [values, setValues] = useState<string[]>(() => startValues(c));
   const [tall, setTall] = useState(false);
+  const [tried, setTried] = useState(false);   // спробували зберегти: показуємо, чого бракує
+  const form = useRef<any>(null);
   const firstField = useRef<any>(null);
   const edited = values.some((v, i) => clean(v) !== clean(before[i]));
-  const hasText = before.some((v, i) => !c.fields[i].comment && v.trim());
+  const hasText = before.some((v, i) => !c.fields[i].comment && unmark(v).trim());
 
   const update = (next: string[]) => {
     setValues(next);
     storage.set(DRAFT_KEY, JSON.stringify({ id: draftId(c), values: next }));
   };
+  const blank = blankMessage(c.fields, values);
+  const hasBlank = c.fields.some((f, i) => canBeEmpty(f) && isBlank(f, values[i]));
   const main = () => {
     if (busy) return;
+    if (blank && (edited || hasText)) {
+      setTried(true);
+      // Перше незаповнене поле може бути за межами екрана.
+      requestAnimationFrame(() => form.current?.querySelector('.missing')?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }));
+      return;
+    }
     if (edited) onAnswer('edit', values.map(clean));
     else if (hasText) onAnswer('ok');
   };
@@ -150,18 +176,20 @@ function CaseCard({ c, busy, error, onAnswer }: {
     <div className={`case${tall ? ' tall' : ''}`}
       onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); main(); } }}>
       <Picture c={c} onShape={setTall} />
-      <div className="work">
+      <div className="work" ref={form}>
         <p className="hint">
           {edited ? 'Перевірте свої виправлення ще раз і збережіть.'
             : hasText ? 'Порівняйте текст із картинкою. Помилку виправте просто в полі.'
               : 'ШІ не прочитав цю картинку. Внесіть текст самі або натисніть «Це не справа».'}
+          {hasBlank && ' Порожнє поле заповніть з картинки. Якщо й там нічого немає, позначте «Поле порожнє».'}
         </p>
         {c.fields.map((f, i) => (
           <Field key={i} field={f} before={before[i]} value={values[i]} disabled={busy}
+            missing={tried && isBlank(f, values[i])}
             inputRef={i === titleIndex ? firstField : undefined}
             onChange={(v: string) => update(values.map((x, j) => (j === i ? v : x)))} />
         ))}
-        {error && <p className="error" role="alert">{error}</p>}
+        {(error || (tried && blank)) && <p className="error" role="alert">{error || blank}</p>}
         <div className="actions">
           {edited ? (
             <>
@@ -218,7 +246,7 @@ export function CheckScreen({ current, setCurrent, notify, onAnswered }: {
     setError('');
     try {
       const r: AnswerResult = await api.answer({ case_id: current.id, version: current.version, kind, answers });
-      if (r.result === 'empty') return setError(REFUSED.empty);
+      if (r.result === 'empty' || r.result === 'blank') return setError(REFUSED[r.result]);
       if (r.result === 'accepted') {
         notify(kind === 'edit' && r.kind === 'ok' ? SAME_TEXT : DONE[kind]);
         if (kind !== 'skip') onAnswered();

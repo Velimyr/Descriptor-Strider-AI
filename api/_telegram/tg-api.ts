@@ -150,8 +150,8 @@ export async function sendAnimationByFileId(
   return tg('sendAnimation', { chat_id: chatId, animation: fileId, caption, parse_mode: 'HTML', ...extra });
 }
 
-export async function answerCallbackQuery(callbackQueryId: string, text?: string) {
-  return tg('answerCallbackQuery', { callback_query_id: callbackQueryId, text });
+export async function answerCallbackQuery(callbackQueryId: string, text?: string, alert = false) {
+  return tg('answerCallbackQuery', { callback_query_id: callbackQueryId, text, ...(alert ? { show_alert: true } : {}) });
 }
 
 // Завантажує файл Telegram за file_id і повертає base64 + mime (для передачі в Gemini).

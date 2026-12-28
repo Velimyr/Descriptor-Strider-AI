@@ -3,6 +3,7 @@
 // (розділ «ШІ-ПЕРЕВІРКА» у supabase/schema.sql); тут лише виклики й формат.
 import { db, getDisplayNamesMap, T } from '../_telegram/storage.js';
 import type { Strike } from './villains.js';
+import { unmark } from '../../src/lib/emptyField.js';
 
 const PREFIX = process.env.TABLE_PREFIX ?? 'bot_';
 
@@ -227,7 +228,7 @@ export async function getAiSubmissions(d: any) {
         tg_id: author,
         display_name: author ? names[author] || '' : 'ШІ',
         submitted_at: r.done_at || r.created_at,
-        answers: questions.map((_, i) => String(answers[i] ?? '')),
+        answers: questions.map((_, i) => unmark(String(answers[i] ?? ''))),
         source_link: '',
         archive: d.archive,
         fund: d.fund,
@@ -276,7 +277,7 @@ export interface AiCase {
 export type AiAction = 'ok' | 'edit' | 'no_case' | 'skip';
 
 export interface AiSubmitResult {
-  result: 'accepted' | 'duplicate' | 'closed' | 'stale' | 'empty' | 'gone';
+  result: 'accepted' | 'duplicate' | 'closed' | 'stale' | 'empty' | 'blank' | 'gone';
   kind: AiAction;
   case_closed: boolean;
   final: AiCase | null;

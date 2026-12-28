@@ -7,6 +7,7 @@
 import { telegramBotConfig } from '../../src/telegram-bot/config.js';
 import { AI_RULES } from '../../src/lib/aiRules.js';
 import { DiffPart, wordDiff } from '../../src/lib/wordDiff.js';
+import { EMPTY_MARK, blankMessage, canBeEmpty, isBlank, isMarkedEmpty, unmark } from '../../src/lib/emptyField.js';
 import {
   AiAction, AiCase, AiMy, AiSubmitResult, alignCase, getAiMy, hasOpenAiDescriptions, nextAiCase, submitAiCase,
 } from '../_core/aiDescriptions.js';
@@ -28,21 +29,23 @@ const CAPTION_LIMIT = 1024; // підпис до фото в Telegram
 // ---------- вигляд картки ----------
 
 const caseTitle = (c: { archive: string; fund: string; opys: string }) => `${c.archive} ${c.fund}-${c.opys}`.trim();
-const hasText = (c: AiCase) => c.answers.some((a, i) => a.trim() && !isCommentField(c.questions[i]));
+const hasText = (c: AiCase) => c.answers.some((a, i) => unmark(a).trim() && !isCommentField(c.questions[i]));
 const changed = (c: AiCase, i: number) => !!c.edited && c.answers[i] !== (c.orig?.[i] ?? '');
 export const quoteEsc = (s: string) => escapeHtml(s).replace(/"/g, '&quot;');
 
-// Поля для показу: порожній коментар лише займав би місце.
+// Показуємо всі поля, і порожні теж: людина має бачити, чого ШІ не прочитав.
 const visibleFields = (c: AiCase) =>
   c.questions
     .map((q, i) => ({
-      label: q.label, value: c.answers[i], before: c.orig?.[i] ?? '', changed: changed(c, i), comment: isCommentField(q),
-    }))
-    .filter(f => !f.comment || f.value.trim());
+      label: q.label, value: unmark(c.answers[i]), before: unmark(c.orig?.[i] ?? ''), changed: changed(c, i),
+      // Що показати замість тексту: позначку або нагадування, що поле не заповнене.
+      empty: isMarkedEmpty(c.answers[i]) ? T.aiEmptyValue : isBlank(q, c.answers[i]) ? T.aiBlankValue : '—',
+    }));
 
 function hint(c: AiCase, plain = false): string {
-  if (c.edited) return plain ? T.aiHintEditedPlain : T.aiHintEdited;
-  return hasText(c) ? T.aiHintCheck : T.aiHintNoText;
+  const text = c.edited ? (plain ? T.aiHintEditedPlain : T.aiHintEdited) : hasText(c) ? T.aiHintCheck : T.aiHintNoText;
+  const blank = c.questions.some((q, i) => canBeEmpty(q) && isBlank(q, c.answers[i]));
+  return blank ? `${text} ${T.aiHintBlank}` : text;
 }
 
 const marked = (parts: DiffPart[]) =>
@@ -59,9 +62,11 @@ export function richCardHtml(c: AiCase): string {
     const label = quoteEsc(f.label);
     const d = f.changed ? wordDiff(f.before, f.value) : null;
     // Виділяємо лише змінені слова; під текстом — що в них було до виправлення.
-    const shown = (d ? marked(d.after) : quoteEsc(f.value.trim())) || '—';
+    const text = d ? marked(d.after) : quoteEsc(f.value.trim());
+    const shown = text || (f.changed ? `<mark>${f.empty}</mark>` : f.empty);
+    // Поле лише позначили порожнім: тексту в ньому й раніше не було.
     const old = d && !f.before.trim()
-      ? T.aiWasEmpty
+      ? (f.value.trim() ? T.aiWasEmpty : '')
       : d?.before.filter(p => p.changed).map(p => `<s>${quoteEsc(p.text)}</s>`).join(' … ');
     const was = old ? `<tr><td colspan="2" align="left">${T.aiWas} ${old}</td></tr>` : '';
     return row(label, shown, f.value.length <= 24 && f.label.length <= 24) + was;
@@ -77,7 +82,7 @@ export function richCardHtml(c: AiCase): string {
 
 export function plainCardText(c: AiCase): string {
   const lines = visibleFields(c).map(
-    f => `<b>${escapeHtml(f.label)}${f.changed ? ' ✏' : ''}</b>: ${f.value.trim() ? escapeHtml(f.value) : '—'}`
+    f => `<b>${escapeHtml(f.label)}${f.changed ? ' ✏' : ''}</b>: ${f.value.trim() ? escapeHtml(f.value) : f.empty}`
   );
   return `<b>${escapeHtml(caseTitle(c))}</b>\n\n${lines.join('\n')}\n\n<i>${escapeHtml(hint(c, true))}</i>`;
 }
@@ -85,12 +90,20 @@ export function plainCardText(c: AiCase): string {
 const cbData = (action: string, c: AiCase) => `ai:${action}:${c.version}:${c.case_id}`;
 
 export function cardKeyboard(c: AiCase): any {
+  // Перемикач «поле порожнє» для кожного незаповненого поля. Позначене попередніми
+  // людьми сюди не потрапляє: його міняють через «Виправити».
+  const marks = c.questions.flatMap((q, i) => {
+    const on = isMarkedEmpty(c.answers[i]);
+    if (!canBeEmpty(q) || !(on ? changed(c, i) && !unmark(c.orig?.[i] ?? '').trim() : isBlank(q, c.answers[i]))) return [];
+    return [[{ text: `${on ? '☑' : '☐'} ${T.aiMarkEmpty}: ${q.label}`, callback_data: cbData(`m${i}`, c) }]];
+  });
   // Колір кнопки малюють нові версії Telegram, старі показують звичайну.
   const btn = (text: string, action: string, style?: 'success' | 'primary' | 'danger') =>
     ({ text, callback_data: cbData(action, c), ...(style ? { style } : {}) });
   if (c.edited) {
     return {
       inline_keyboard: [
+        ...marks,
         [btn(T.aiSaveButton, 'save', 'success')],
         [btn(T.aiEditMoreButton, 'edit'), btn(T.aiResetButton, 'reset')],
       ],
@@ -99,6 +112,7 @@ export function cardKeyboard(c: AiCase): any {
   const url = buildOpysUrl({ tgFileId: c.tg_file_id, sourcePdf: c.source_pdf, page: c.page });
   return {
     inline_keyboard: [
+      ...marks,
       // Порожній текст підтверджувати нічого.
       ...(hasText(c) ? [[btn(T.aiOkButton, 'ok', 'success')]] : []),
       [btn(hasText(c) ? T.aiEditButton : T.aiEnterButton, 'edit', 'primary'), btn(T.aiNoCaseButton, 'no', 'danger')],
@@ -111,8 +125,8 @@ function fieldsKeyboard(c: AiCase): any {
   return {
     inline_keyboard: [
       ...c.questions.map((q, i) => {
-        const v = c.answers[i].trim();
-        const text = `${q.label}: ${v || '—'}`;
+        const v = unmark(c.answers[i]).trim();
+        const text = `${q.label}: ${v || (isMarkedEmpty(c.answers[i]) ? T.aiEmptyValue : '—')}`;
         return [{ text: text.length > 40 ? `${text.slice(0, 39)}…` : text, callback_data: cbData(`f${i}`, c) }];
       }),
       // Mini App: довгу назву зручніше правити в полі, ніж окремим повідомленням.
@@ -203,6 +217,9 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
   const data: string = cb.data || '';
   const toast = (text?: string) =>
     answerCallbackQuery(cb.id, text).catch(e => console.error('ai toast failed', e?.message || e));
+  // Вікно, яке треба закрити: коротке спливне повідомлення легко не помітити.
+  const alert = (text: string) =>
+    answerCallbackQuery(cb.id, text, true).catch(e => console.error('ai alert failed', e?.message || e));
 
   if (data === 'ai:rules') {
     await Promise.all([toast(), sendMessage(chatId, aiRulesText())]);
@@ -222,6 +239,9 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
 
   const kinds: Record<string, AiAction> = { ok: 'ok', no: 'no_case', skip: 'skip' };
   if (kinds[action]) {
+    // Незаповнене видно й без бази; SQL перевіряє те саме ще раз.
+    const blank = action === 'ok' && c?.version === Number(version) ? blankMessage(c.questions, c.orig ?? c.answers) : '';
+    if (blank) return void (await alert(blank));
     // Наступну справу не видаємо, якщо в людини відкрита інша: не затерти її правки.
     await submit(chatId, messageId, user, toast, {
       caseId, kind: kinds[action], version: Number(version), next: !session || !!c,
@@ -239,6 +259,12 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
 
   if (action === 'save') {
     if (!c.edited) return void (await toast());
+    const blank = blankMessage(c.questions, c.answers);
+    if (blank) {
+      // Клавіатура могла відстати від сесії, якщо натискали дуже швидко.
+      await Promise.all([alert(blank), setMarkup(chatId, messageId, cardKeyboard(c))]);
+      return;
+    }
     await submit(chatId, messageId, user, toast, {
       caseId, kind: 'edit', version: c.version, answers: c.answers, next: true,
     });
@@ -254,11 +280,28 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
     await Promise.all([toast(), setMarkup(chatId, messageId, cardKeyboard(c))]);
     return;
   }
+  if (action === 'm') {
+    const i = Number(idx);
+    const q = c.questions[i];
+    if (!q || !canBeEmpty(q) || unmark(c.answers[i]).trim()) return void (await toast(T.aiFieldDone));
+    const on = !isMarkedEmpty(c.answers[i]);
+    const next = withAnswer(c, i, on ? EMPTY_MARK : '');
+    // Картку не надсилаємо заново: міняються лише кнопки під нею.
+    await Promise.all([
+      toast(on ? T.aiMarkedEmpty : T.aiUnmarkedEmpty),
+      saveSession(session!, next, 'previewing'),
+      setMarkup(chatId, messageId, cardKeyboard(next)),
+    ]);
+    return;
+  }
   if (action === 'f') {
     const i = Number(idx);
     const q = c.questions[i];
     if (!q) return void (await toast());
-    const value = c.answers[i].trim();
+    const value = unmark(c.answers[i]).trim();
+    // Обов'язкове поле порожнім не лишити, коментар просто стирають.
+    const clear = canBeEmpty(q) ? (isMarkedEmpty(c.answers[i]) ? '' : T.aiMarkEmptyButton)
+      : isCommentField(q) && value ? T.fieldEmptyButton : '';
     await Promise.all([
       toast(),
       saveSession(session!, { ...c, card: messageId }, 'editing', i),
@@ -270,7 +313,7 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
             inline_keyboard: [
               // Кнопка копіювання в Telegram бере щонайбільше 256 символів.
               ...(value && value.length <= 256 ? [[{ text: T.aiCopyButton, copy_text: { text: value } }]] : []),
-              ...(value ? [[{ text: T.fieldEmptyButton, callback_data: cbData('clear', c) }]] : []),
+              ...(clear ? [[{ text: clear, callback_data: cbData('clear', c) }]] : []),
               [{ text: T.aiKeepButton, callback_data: cbData('keep', c) }],
             ],
           },
@@ -282,7 +325,9 @@ export async function handleAiCallback(cb: any, user: BotUser, session: BotSessi
   if (action === 'clear' || action === 'keep') {
     if (session!.state !== 'editing') return void (await toast(T.aiFieldDone));
     await toast();
-    if (action === 'clear') return applyValue(chatId, user, session!, c, '');
+    if (action === 'clear') {
+      return applyValue(chatId, user, session!, c, canBeEmpty(c.questions[session!.currentQ]) ? EMPTY_MARK : '');
+    }
     await Promise.all([
       saveSession(session!, c, 'previewing'),
       messageId ? editMessageText(chatId, messageId, T.aiKept).catch(() => {}) : null,
@@ -317,11 +362,15 @@ export async function handleAiText(chatId: ChatId, user: BotUser, session: BotSe
   await applyValue(chatId, user, session, c, value);
 }
 
-async function applyValue(chatId: ChatId, user: BotUser, session: BotSession, c: AiCase, value: string) {
+function withAnswer(c: AiCase, i: number, value: string): AiCase {
   const orig = c.orig ?? c.answers;
-  const answers = c.answers.map((a, i) => (i === session.currentQ ? value : a));
-  const edited = answers.some((a, i) => a !== orig[i]);
-  const next: AiCase = { ...c, answers, orig: edited ? orig : undefined, edited: edited || undefined, card: undefined };
+  const answers = c.answers.map((a, k) => (k === i ? value : a));
+  const edited = answers.some((a, k) => a !== orig[k]);
+  return { ...c, answers, orig: edited ? orig : undefined, edited: edited || undefined };
+}
+
+async function applyValue(chatId: ChatId, user: BotUser, session: BotSession, c: AiCase, value: string) {
+  const next: AiCase = { ...withAnswer(c, session.currentQ, value), card: undefined };
   await saveSession(session, next, 'previewing');
   // На старій картці лишилися б кнопки зі старим текстом.
   await setMarkup(chatId, c.card, { inline_keyboard: [] });
@@ -335,6 +384,7 @@ const RESULT_TOAST: Record<Exclude<AiSubmitResult['result'], 'accepted'>, string
   closed: 'aiToastClosed',
   stale: 'aiToastStale',
   empty: 'aiToastEmpty',
+  blank: 'aiToastBlank',
   gone: 'aiToastGone',
 };
 const ACCEPT_TOAST: Record<AiAction, string> = {
@@ -362,17 +412,19 @@ async function submit(
   const text = accepted
     ? T[a.kind === 'edit' && r.kind === 'ok' ? 'aiToastSameText' : ACCEPT_TOAST[r.kind]]
     : T[RESULT_TOAST[r.result as keyof typeof RESULT_TOAST]];
+  // Справа лишилася за людиною: кнопки потрібні, щоб дописати.
+  const unfinished = r.result === 'empty' || r.result === 'blank';
   const label = accepted ? T[`aiDone_${r.kind}`] : T.aiDoneOld;
   await Promise.all([
     toast(text),
-    r.result === 'empty'
+    unfinished
       ? null
       : setMarkup(chatId, messageId, { inline_keyboard: [[{ text: label, callback_data: `ai:x:0:${a.caseId}` }]] }),
   ]);
   // Закриття опису й ключові слова не мають загубитись, якщо картка не надішлеться.
   try {
     if (r.next) await sendCard(chatId, r.next, user.plainCards);
-    else if (a.next && r.result !== 'empty' && r.result !== 'duplicate') await sendNoMore(chatId, user);
+    else if (a.next && !unfinished && r.result !== 'duplicate') await sendNoMore(chatId, user);
   } finally {
     await afterClose(r);
   }
@@ -397,7 +449,7 @@ export async function afterClose(r: AiSubmitResult): Promise<void> {
     if (f) {
       await run('keywords', () =>
         kw.evaluateKeywordMatches({
-          caseId: f.case_id, source: 'ai', questions: f.questions as any, answers: f.answers,
+          caseId: f.case_id, source: 'ai', questions: f.questions as any, answers: f.answers.map(unmark),
         })
       );
     }
@@ -439,7 +491,7 @@ function around(s: string, other: string): string {
 export function recentDiffs(r: AiMy['recent'][number]): Array<{ label: string; mine: string; final: string }> {
   if (!r.is_case || r.points >= 0 || r.kind === 'no_case') return [];
   return r.questions
-    .map((q, i) => ({ q, mine: r.mine[i] || '', final: r.final[i] || '' }))
+    .map((q, i) => ({ q, mine: unmark(r.mine[i] || ''), final: unmark(r.final[i] || '') }))
     .filter(d => !isCommentField(d.q) && norm(d.mine) !== norm(d.final))
     .slice(0, 3)
     .map(d => ({ label: d.q.label, mine: around(d.mine, d.final), final: around(d.final, d.mine) }));
@@ -466,7 +518,7 @@ function myRichHtml(my: AiMy): string {
 
 const caseNumber = (r: AiMy['recent'][number]) => {
   const no = r.questions.findIndex(q => q.role === 'order_no' || q.role === 'case_no');
-  return no >= 0 ? (r.final[no] || '').trim() : '';
+  return no >= 0 ? unmark(r.final[no] || '').trim() : '';
 };
 
 export async function sendAiMy(chatId: ChatId, tgId: string, plain = false): Promise<void> {

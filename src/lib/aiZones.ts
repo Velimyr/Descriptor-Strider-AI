@@ -20,7 +20,6 @@ export interface ZoneText {
 export interface AiLayer {
   fileName: string;
   columns: AiTextColumn[];
-  show: boolean[];    // які колонки бачать учасники
   score: boolean[];   // які дають бали
   texts: ZoneText[];
   notes?: string[];   // підсумок файлу: пропущені номери, відкинуті записи
@@ -136,7 +135,7 @@ export function caseText(layer: AiLayer, parts: Array<{ page: number; zone: Zone
   const byId = indexOf(layer);
   const ids = [...new Set(parts.flatMap(p => p.zone.ai || []))].filter(id => byId.has(id));
   const answers = mergeAnswers(layer.columns.map(c => c.role), ids.map(id => byId.get(id)!.answers));
-  if (!answers.some((a, i) => a && layer.show[i])) return null;
+  if (!answers.some(Boolean)) return null;
   const from = parts.find(p => p.zone.ai?.length)!;
   return {
     ids,

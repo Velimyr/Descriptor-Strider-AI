@@ -1,6 +1,8 @@
 // Тонкий клієнт до /api/telegram/admin/*. Сесія адмінки — підписаний сервером
 // токен зі скоупами (див. api/_core/adminToken.ts); зберігається в localStorage.
 import type { AdminScope } from '../telegram-bot/adminScopes';
+import type { TableColumn } from '../types';
+import { createDefaultColumns } from '../lib/tableColumns';
 
 const TOKEN_KEY = 'telegram_admin_token';
 
@@ -243,6 +245,11 @@ export const tgApi = {
   saveQuestions: (questions: any[]) =>
     call('/admin/save-questions', { method: 'POST', body: JSON.stringify({ questions }) }),
   getQuestions: () => call('/admin/questions'),
+  // Перелік полів справи; поки його не зберегли — той самий, що показує вкладка «Питання».
+  caseFields: async (): Promise<TableColumn[]> => {
+    const r = await call('/admin/questions');
+    return Array.isArray(r.questions) && r.questions.length > 0 ? r.questions : createDefaultColumns();
+  },
   setWebhook: (url: string) =>
     call('/admin/set-webhook', { method: 'POST', body: JSON.stringify({ url }) }),
   webhookInfo: () => call('/admin/webhook-info'),

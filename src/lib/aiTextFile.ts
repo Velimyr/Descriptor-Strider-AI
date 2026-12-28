@@ -32,7 +32,6 @@ export interface AiTextFile {
   notes?: string[];         // підсумок для адміна
   needColumns?: boolean;    // невідомо, де яка колонка: заливати не можна, доки адмін не вкаже
   layout?: ColumnLayout;    // колонки: вказані або припущення, з якого починати
-  has?: boolean[];          // які поля є в таблиці цього опису
 }
 
 // Окреме поле учасника: у ШІ-текстах його немає, у бали воно не йде.
@@ -88,38 +87,66 @@ export function parseAiTextFile(json: string, layoutFor?: (code: string) => Colu
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-// Дозавантаження: поля опису вже зафіксовано, тож шукаємо відповідну колонку файлу
-// для кожного. −1 — такої колонки немає.
-export function matchColumns(columns: AiTextColumn[], questions: Array<{ label: string }>): number[] {
-  return questions.map(q => columns.findIndex(c => norm(c.label) === norm(q.label)));
+// Яка колонка файлу відповідає кожному полю: за назвою, а якщо назви різняться — за роллю
+// («Номер справи» в адмінці, «Номер справи (додатковий)» у файлі). −1 — такої немає.
+export function matchColumns(columns: Array<{ label: string; role: string }>, fields: AiField[]): number[] {
+  const at = fields.map(f =>
+    columns.findIndex(c => norm(c.label) === norm(f.label) || (isCommentLabel(c.label) && isCommentLabel(f.label)))
+  );
+  const taken = new Set(at);
+  return at.map((found, i) => {
+    if (found >= 0 || !fields[i].role || fields[i].role === 'none') return found;
+    const k = columns.findIndex((c, n) => !taken.has(n) && c.role === fields[i].role);
+    taken.add(k);
+    return k;
+  });
 }
 
-export interface FieldsPlan {
-  questions: Array<{ label: string; role: string }>;
-  scoredFields: number[];
-  columns: number[];   // яку колонку файлу взяти для кожного поля; −1 — порожнє поле
-}
+export interface AiField { label: string; role: string }
 
-// Поля опису з вибраних колонок файлу. Коментар учасника додаємо завжди.
-export function planFields(columns: AiTextColumn[], show: boolean[], score: boolean[]): FieldsPlan {
-  const picked = columns.map((_, i) => i).filter(i => show[i]);
-  const questions = picked.map(i => ({ label: columns[i].label, role: columns[i].role }));
-  const from = [...picked];
-  if (!questions.some(x => isCommentLabel(x.label))) {
-    questions.push({ label: COMMENT_LABEL, role: 'none' });
-    from.push(-1);
-  }
+// Поля учасника задає перелік «Питання» в адмінці, а не файл: чого у файлі немає, те
+// порожнє, і людина може вписати його з картинки. Поле коментаря є завжди.
+export function toAdminFields<T extends { columns: AiTextColumn[]; texts: Array<{ answers: string[] }>; notes?: string[] }>(
+  data: T,
+  questions: Array<{ label: string; role?: string }>
+): T {
+  const fields = questions
+    .map(q => ({ label: q.label.trim(), role: inferColumnRole(q as any) as string }))
+    .filter(q => q.label);
+  if (!fields.some(f => isCommentLabel(f.label))) fields.push({ label: COMMENT_LABEL, role: 'none' });
+  const at = matchColumns(data.columns, fields);
+  const lost = data.columns.filter((c, i) => c.filled > 0 && !at.includes(i)).map(c => `«${c.label}»`);
   return {
-    questions,
-    scoredFields: from.map((c, i) => (c >= 0 && score[c] ? i : -1)).filter(i => i >= 0),
-    columns: from,
+    ...data,
+    columns: fields.map((f, i) => ({ ...f, filled: at[i] < 0 ? 0 : data.columns[at[i]].filled })),
+    texts: data.texts.map(t => ({ ...t, answers: pickAnswers(t.answers, at) })),
+    notes: lost.length === 0 ? data.notes : [
+      ...(data.notes || []),
+      `У файлі є ${lost.join(', ')}, але в «Питаннях» такого поля немає, тож учасники цього не побачать.`,
+    ],
   };
 }
 
-// Поля, які вже є в описі, але яких немає у файлі: такий файл до опису не підходить.
-export const missingFields = (columns: AiTextColumn[], questions: Array<{ label: string }>): string[] => {
+// За які поля дають бали, якщо адмін нічого не міняв: за всі, крім коментаря.
+export const defaultScore = (columns: AiTextColumn[]) => columns.map(c => !isCommentLabel(c.label));
+
+export interface FieldsPlan {
+  questions: AiField[];
+  scoredFields: number[];
+  columns: number[];   // яку колонку взяти для кожного поля
+}
+
+// Поля нового опису. columns — уже з переліку адмінки (toAdminFields).
+export const planFields = (columns: AiTextColumn[], score: boolean[]): FieldsPlan => ({
+  questions: columns.map(({ label, role }) => ({ label, role })),
+  scoredFields: columns.map((_, i) => i).filter(i => score[i]),
+  columns: columns.map((_, i) => i),
+});
+
+// Опис уже має поля. Без назви справи файл до нього не підходить; решта може бути порожня.
+export const missingFields = (columns: AiTextColumn[], questions: AiField[]): string[] => {
   const at = matchColumns(columns, questions);
-  return questions.filter((q, i) => at[i] < 0 && !isCommentLabel(q.label)).map(q => q.label);
+  return questions.filter((q, i) => at[i] < 0 && q.role === 'title').map(q => q.label);
 };
 
 export const pickAnswers = (answers: string[], columns: number[]): string[] =>

@@ -14,7 +14,7 @@ import {
 } from '../../services/telegramApi';
 import { LinkPart, linkTexts } from '../../lib/aiLinking';
 import { savedLayout } from '../../lib/opysColumns';
-import { AiTextFile, isCommentLabel, matchColumns, missingFields, NEED_COLUMNS, onePerCase, parseAiTextFile, pickAnswers, planFields } from '../../lib/aiTextFile';
+import { AiTextFile, defaultScore, matchColumns, missingFields, NEED_COLUMNS, onePerCase, parseAiTextFile, pickAnswers, planFields, toAdminFields } from '../../lib/aiTextFile';
 import { AiFieldsTable } from './AiFieldsTable';
 
 const MODE_LABEL: Record<string, string> = {
@@ -295,7 +295,7 @@ const AiDescriptionDetail: React.FC<{ id: number; onBack: () => void }> = ({ id,
     try {
       const data = parseAiTextFile(await f.text(), savedLayout);
       if (data.needColumns) throw new Error(NEED_COLUMNS);
-      setFile({ name: f.name, data: onePerCase(data) });
+      setFile({ name: f.name, data: toAdminFields(onePerCase(data), await tgApi.caseFields()) });
     } catch (e: any) {
       setFile(null);
       setMsg(`❌ ${f.name}: ${e.message}`);
@@ -719,8 +719,8 @@ const CaseImage: React.FC<{ caseId: string }> = ({ caseId }) => {
 
 // ==================== ФАЙЛ ІЗ ТЕКСТАМИ ====================
 
-// Перший файл визначає поля опису: які показувати людям і за які давати бали.
-// Наступні файли того ж опису мають містити ті самі колонки.
+// Перед першим файлом адмін вирішує, за які поля давати бали. Для наступних файлів
+// того ж опису поля вже зафіксовано.
 const TextFilePanel: React.FC<{
   file: { name: string; data: AiTextFile };
   desc: AiDescription;
@@ -731,8 +731,7 @@ const TextFilePanel: React.FC<{
 }> = ({ file, desc, existing, busy, onSend, onCancel }) => {
   const { data } = file;
   const fixedFields = existing.length > 0 && desc.questions.length > 0;
-  const [show, setShow] = useState<boolean[]>(() => data.columns.map(c => c.filled > 0));
-  const [score, setScore] = useState<boolean[]>(() => data.columns.map(c => !isCommentLabel(c.label)));
+  const [score, setScore] = useState<boolean[]>(() => defaultScore(data.columns));
 
   const matched = matchColumns(data.columns, desc.questions);
   const missing = missingFields(data.columns, desc.questions);
@@ -740,12 +739,12 @@ const TextFilePanel: React.FC<{
   const sources = new Set(existing.map(t => `${t.source}|${t.page}`));
   const repeated = data.texts.filter(t => sources.has(`${t.source}|${t.page}`)).length;
 
-  const scoredCount = data.columns.filter((_, i) => show[i] && score[i]).length;
+  const scoredCount = score.filter(Boolean).length;
 
   const send = () => {
     if (repeated > 0 && !window.confirm(`Тексти з цих самих сторінок уже є: ${repeated}. Якщо продовжити, вони подвояться. Завантажити?`)) return;
     if (fixedFields) return onSend(matched, null);
-    const { columns, ...settings } = planFields(data.columns, show, score);
+    const { columns, ...settings } = planFields(data.columns, score);
     onSend(columns, settings);
   };
 
@@ -769,7 +768,7 @@ const TextFilePanel: React.FC<{
           <div className="text-slate-600">Поля ті самі, що й у вже завантажених текстах.</div>
         )
       ) : (
-        <AiFieldsTable columns={data.columns} texts={data.texts} show={show} score={score} onShow={setShow} onScore={setScore} />
+        <AiFieldsTable columns={data.columns} texts={data.texts} score={score} onScore={setScore} />
       )}
       <div className="flex gap-2">
         <button

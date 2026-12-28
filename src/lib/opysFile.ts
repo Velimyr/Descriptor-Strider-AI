@@ -3,7 +3,7 @@
 // дати часто лежать в «аркушах», аркуші лівих сторінок не прив'язані до справ, а рамка
 // справи обрізає ту саму колонку. Чистий модуль без React і мережі.
 import type { AiFileText, AiTextFile } from './aiTextFile';
-import { layoutFields, sideOf, sorted, type ColumnField, type ColumnLayout, type SideColumns } from './opysColumns';
+import { sideOf, sorted, type ColumnField, type ColumnLayout, type SideColumns } from './opysColumns';
 
 interface Row {
   id: string;
@@ -914,6 +914,5 @@ export function parseOpysFile(d: any, layout?: ColumnLayout): AiTextFile {
     notes,
     needColumns,
     layout: allRows.length > 0 ? suggested : undefined,
-    has: layout ? COLUMNS.map(c => layoutFields(layout).has(c.role as ColumnField)) : undefined,
   };
 }

@@ -36,9 +36,9 @@ const ADMIN_ROUTES: Array<[RegExp, AdminScope[]]> = [
   // Налаштування / діагностика / webhook
   [/^\/(health|check-db|check-chat|recent-groups|test-announce|ping-chat|meta|set-webhook|webhook-info|delete-webhook|bot-host)$/, ['setup']],
 
-  // Питання (ProcessDescriptionView теж читає перелік питань)
+  // Питання (перелік питань читають і обробка опису, і підготовка справ)
   [/^\/save-questions$/, ['questions']],
-  [/^\/questions$/, ['questions', 'process']],
+  [/^\/questions$/, ['questions', 'process', 'cases']],
 
   // Підготовка справ
   [/^\/(upload-case|upload-verif-case|detect-bboxes|description-upload-status)$/, ['cases']],

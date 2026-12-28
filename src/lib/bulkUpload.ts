@@ -35,10 +35,9 @@ export function bulkCases(layer: AiLayer): BulkCase[] {
   }).sort((a, b) => a.ord - b.ord);
 }
 
-export const layerOf = (fileName: string, data: AiTextFile, show: boolean[], score: boolean[]): AiLayer => ({
+export const layerOf = (fileName: string, data: AiTextFile, score: boolean[]): AiLayer => ({
   fileName,
   columns: data.columns,
-  show,
   score,
   texts: data.texts.map((t, i) => ({
     id: i + 1, page: t.page, box: t.box, answers: t.answers, group: t.group, skip: t.skip, warn: t.warn, tight: t.tight,

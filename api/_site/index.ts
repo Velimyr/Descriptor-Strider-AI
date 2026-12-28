@@ -14,6 +14,7 @@ import { mergeWebUserIntoTelegram } from '../_core/linking.js';
 import { getProgress } from '../_core/progress.js';
 import { BONUS_ERRORS, getMarks, getPartners, getVillainState } from '../_core/villains.js';
 import { SIGNS } from '../../src/lib/villains.js';
+import { unmark } from '../../src/lib/emptyField.js';
 import { issueSessionToken, verifySessionToken } from '../_core/sessionToken.js';
 import {
   SITE_SESSION, createSiteLogin, finishSiteLogin, imagePath, imageSigned, verifyInitData,
@@ -239,7 +240,7 @@ router.get('/points', authed(async (_req, res, u) => {
       const no = r.questions.findIndex(q => q.role === 'order_no' || q.role === 'case_no');
       return {
         title: `${r.archive} ${r.fund}-${r.opys}`,
-        number: no >= 0 ? (r.final[no] || '').trim() : '',
+        number: no >= 0 ? unmark(r.final[no] || '').trim() : '',
         kind: r.kind,
         points: Number(r.points),
         damage: r.damage === null ? null : Number(r.damage),

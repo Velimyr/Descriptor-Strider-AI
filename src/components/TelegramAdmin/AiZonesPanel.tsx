@@ -16,7 +16,7 @@ const btn = 'px-2 py-1 border border-slate-300 bg-white rounded text-xs hover:bg
 const TextLines: React.FC<{ layer: AiLayer; answers: string[] }> = ({ layer, answers }) => (
   <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 text-xs">
     {layer.columns.map((c, i) =>
-      answers[i] && layer.show[i] ? (
+      answers[i] ? (
         <React.Fragment key={i}>
           <dt className="text-slate-500">{c.label}</dt>
           <dd className="break-words">{answers[i]}</dd>
@@ -35,7 +35,7 @@ export const AiZonesPanel: React.FC<{
   busy: boolean;
   canRead: boolean;            // є ключ Gemini
   reading: { done: number; total: number } | null;
-  onFields: (v: { show?: boolean[]; score?: boolean[] }) => void;
+  onFields: (v: { score: boolean[] }) => void;
   onGoTo: (page: number) => void;
   onRead: (gids: string[]) => void;
   onConfirm: (gid: string) => void;
@@ -112,9 +112,7 @@ export const AiZonesPanel: React.FC<{
           <AiFieldsTable
             columns={layer.columns}
             texts={layer.texts}
-            show={layer.show}
             score={layer.score}
-            onShow={show => onFields({ show })}
             onScore={score => onFields({ score })}
           />
           <div className="text-xs text-slate-500 mt-1">Діє для нового опису. Якщо в описі вже є справи, поля беремо з нього.</div>

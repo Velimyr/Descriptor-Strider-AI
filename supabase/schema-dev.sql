@@ -1305,6 +1305,19 @@ returns int language sql immutable as $$
   from unnest(p_fields) as f;
 $$;
 
+-- Чи є поле, яке не заповнили й не позначили порожнім (позначка — «∅» замість тексту,
+-- див. src/lib/emptyField.ts). Порядковий номер і назва порожніми бути не можуть,
+-- коментар необов'язковий.
+create or replace function botdev_ai_blank(p_questions jsonb, p_answers jsonb)
+returns boolean language sql immutable as $$
+  select exists (
+    select 1 from jsonb_array_elements(coalesce(p_questions, '[]'::jsonb)) with ordinality q(v, i)
+     where coalesce(q.v->>'label', '') !~* 'коментар'
+       and case when q.v->>'role' in ('order_no', 'title')
+             then botdev_ai_norm(p_answers ->> (q.i - 1)::int) = ''
+             else btrim(coalesce(p_answers ->> (q.i - 1)::int, '')) = '' end);
+$$;
+
 -- ---------- Керування описом ----------
 
 -- Перерахувати лічильники опису (після завантаження справ).
@@ -2190,6 +2203,7 @@ revoke all on function botdev_ai_my(text) from public, anon, authenticated;
 -- p_kind: ok | edit | no_case | skip. p_version — версія тексту, яку людина бачила.
 -- result: accepted — зараховано; duplicate — вже відповідала; closed — справу вже
 -- закрито; stale — текст за цей час змінив хтось інший; empty — порожній текст;
+-- blank — є поле, яке не заповнили й не позначили порожнім;
 -- gone — справи чи опису вже немає. Не accepted = у базі нічого не змінилось.
 create or replace function botdev_ai_submit(
   p_case_id text,
@@ -2243,6 +2257,8 @@ begin
 
     if v_kind in ('ok','edit') and botdev_ai_dist('[]'::jsonb, v_new, d.scored_fields) = 0 then
       v_result := 'empty';
+    elsif v_kind in ('ok','edit') and botdev_ai_blank(d.questions, v_new) then
+      v_result := 'blank';
     else
       v_clean := case
         when v_kind = 'edit' then 0
@@ -2294,8 +2310,8 @@ begin
     end if;
   end if;
 
-  -- Порожній текст — справа лишається за людиною, щоб вона могла його ввести.
-  if v_result <> 'empty' then
+  -- Не все заповнено — справа лишається за людиною, щоб вона могла це дописати.
+  if v_result not in ('empty', 'blank') then
     update botdev_ai_cases set locked_by = '', locked_until = null
      where case_id = p_case_id and locked_by = p_tg_id;
     -- Відповіли на сайті — картка цієї справи в боті теж більше не «відкрита».
@@ -2318,7 +2334,7 @@ begin
     -- Удар поганцю (лише коли закрито весь опис).
     'strike', v_strike,
     -- Повторне натискання нової справи не видає.
-    'next', case when p_next and v_result not in ('empty', 'duplicate')
+    'next', case when p_next and v_result not in ('empty', 'blank', 'duplicate')
       then botdev_ai_next(p_tg_id, p_lock_minutes, p_description_id, p_source) end
   );
 end $$;
